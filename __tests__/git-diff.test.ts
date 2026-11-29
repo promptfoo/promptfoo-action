@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { simpleGit } from 'simple-git';
 import { expect, test } from 'vitest';
 
-test('compares revisions with the options used for push events', async () => {
+test('compares push revisions and a configured base against HEAD', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'promptfoo-action-git-'));
   const git = (...args: string[]) =>
     execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -34,14 +34,19 @@ test('compares revisions with the options used for push events', async () => {
     commit('Update prompt');
     const after = git('rev-parse', 'HEAD');
 
-    const changed = await simpleGit(dir).diff([
-      '--name-only',
-      '-z',
-      before,
-      after,
-      '--',
-    ]);
-    expect(changed.split('\0').filter(Boolean)).toEqual(['café.txt']);
+    for (const [base, head] of [
+      [before, after],
+      ['HEAD^', 'HEAD'],
+    ]) {
+      const changed = await simpleGit(dir).diff([
+        '--name-only',
+        '-z',
+        base,
+        head,
+        '--',
+      ]);
+      expect(changed.split('\0').filter(Boolean)).toEqual(['café.txt']);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
