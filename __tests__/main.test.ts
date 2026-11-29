@@ -4,7 +4,6 @@ import * as exec from '@actions/exec';
 import * as github from '@actions/github';
 import * as fs from 'fs';
 import { load as loadYaml } from 'js-yaml';
-import { fetch, MockAgent } from 'undici';
 import {
   afterEach,
   beforeEach,
@@ -312,57 +311,43 @@ describe('GitHub Action Main', () => {
       const filesPath =
         '/repos/test-owner/test-repo/pulls/123/files?per_page=100';
       const secondPage = `${filesPath}&page=2`;
-      const dispatcher = new MockAgent();
-      dispatcher.disableNetConnect();
-
-      try {
-        const api = dispatcher.get(baseUrl);
-        api
-          .intercept({ path: filesPath })
-          .reply(200, [{ filename: 'README.md' }], {
-            headers: {
-              'content-type': 'application/json',
-              link: `<${baseUrl}${secondPage}>; rel="next"`,
-            },
-          });
-        api
-          .intercept({ path: secondPage })
-          .reply(200, [{ filename: 'prompts/changed.txt' }], {
-            headers: { 'content-type': 'application/json' },
-          });
-        // The suite aliases @actions/github to its mock. Resolve the installed
-        // client so Octokit follows the Link header through Undici.
-        const { getOctokit }: typeof github = await import(
-          import.meta.resolve('@actions/github')
-        );
-        mockGithub.getOctokit.mockReturnValue(
-          getOctokit('test-token', {
-            baseUrl,
-            request: {
-              fetch: (url, init) => fetch(url, { ...init, dispatcher }),
-            },
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json([{ filename: 'README.md' }], {
+            headers: { link: `<${baseUrl}${secondPage}>; rel="next"` },
           }),
+        )
+        .mockResolvedValueOnce(
+          Response.json([{ filename: 'prompts/changed.txt' }]),
         );
-        mockCore.getBooleanInput.mockImplementation(
-          (name) => name === 'disable-comment',
-        );
-        mockGlob.sync.mockReturnValue([
-          'prompts/changed.txt',
-          'prompts/unchanged.txt',
-        ]);
+      // Use the installed Octokit client so it follows the Link header.
+      const { getOctokit }: typeof github = await import(
+        import.meta.resolve('@actions/github')
+      );
+      mockGithub.getOctokit.mockReturnValue(
+        getOctokit('test-token', { baseUrl, request: { fetch } }),
+      );
+      mockCore.getBooleanInput.mockImplementation(
+        (name) => name === 'disable-comment',
+      );
+      mockGlob.sync.mockReturnValue([
+        'prompts/changed.txt',
+        'prompts/unchanged.txt',
+      ]);
 
-        await run();
+      await run();
 
-        const args = mockExec.exec.mock.calls[0]?.[1];
-        expect(args).toEqual(
-          expect.arrayContaining(['--prompts', 'prompts/changed.txt']),
-        );
-        expect(args).not.toContain('prompts/unchanged.txt');
-        expect(mockCore.setFailed).not.toHaveBeenCalled();
-        dispatcher.assertNoPendingInterceptors();
-      } finally {
-        await dispatcher.close();
-      }
+      const args = mockExec.exec.mock.calls[0]?.[1];
+      expect(args).toEqual(
+        expect.arrayContaining(['--prompts', 'prompts/changed.txt']),
+      );
+      expect(args).not.toContain('prompts/unchanged.txt');
+      expect(mockCore.setFailed).not.toHaveBeenCalled();
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+        `${baseUrl}${filesPath}`,
+        `${baseUrl}${secondPage}`,
+      ]);
     });
 
     test('should skip evaluation when no relevant files change', async () => {
