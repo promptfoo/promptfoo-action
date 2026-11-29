@@ -5,7 +5,7 @@
   "author": "Ian Webster",
   "license": "MIT",
   "main": "lib/main.js",
-  "packageManager": "npm@12.2.2",
+  "packageManager": "npm@12.2.3",
   "scripts": {
     "build": "tsc",
     "build:watch": "tsc --watch",
@@ -40,7 +40,7 @@
     "simple-git": "^4.1.0"
   },
   "overrides": {
-    "promptfoo@0.125.1": {
+    "promptfoo@0.126.0": {
       "@hono/node-server": "2.1.9"
     },
     "uuid": "^14.0.0"
@@ -52,9 +52,8 @@
     "@vercel/ncc": "^0.45.0",
     "@vitest/coverage-v8": "^5.0.0",
     "esbuild": "^0.28.1",
-    "promptfoo": "0.125.1",
+    "promptfoo": "0.126.0",
     "typescript": "^7.0.0",
-    "undici": "^6.29.1",
     "vitest": "^5.0.0"
   },
   "engines": {
