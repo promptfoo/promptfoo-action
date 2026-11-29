@@ -53,7 +53,7 @@ The action can be configured using the following inputs:
 | `no-cache` | Pass `--no-cache` so Promptfoo does not read or write cached evaluation results. Defaults to `false`. | No |
 | `disable-comment` | Disable posting comments to the PR. Defaults to `false`. Non-PR workflow summaries are unaffected. | No |
 | `workflow-files` | Newline-separated changed-file list for `workflow_dispatch`. Takes precedence over workflow-level `files`. | No |
-| `workflow-base` | Base branch, tag, full commit SHA, or supported `HEAD` revision for `workflow_dispatch`. Takes precedence over workflow-level `base`; defaults to `HEAD~1`. | No |
+| `workflow-base` | For `workflow_dispatch`, compare this revision with `HEAD`. Use a branch, tag, full commit SHA, or a revision such as `HEAD^` (first parent), `HEAD^2` (second parent of a merge), or `HEAD~3` (three first-parent commits back). Overrides the workflow-level `base` and defaults to `HEAD~1`. | No |
 | `repeat` | Number of times Promptfoo runs each test. Must be at least `2`; omit it to run once. | No |
 | `repeat-min-pass` | Minimum passes required for each repeated test. Requires `repeat` and cannot exceed it. | No |
 | `force-run` | Evaluate even when change detection finds no relevant files. Defaults to `false`. | No |

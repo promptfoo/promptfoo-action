@@ -21,6 +21,7 @@ import {
   PromptfooActionError,
 } from './utils/errors';
 import { isDirectory } from './utils/fs';
+import { changedPathsBetween } from './utils/git';
 import {
   parseOptionalPercentage,
   parseOptionalPositiveInt,
@@ -31,22 +32,8 @@ import {
   formatRepeatFailureMessage,
 } from './utils/thresholds';
 
-const gitInterface = simpleGit();
+const git = simpleGit();
 const GITHUB_PULL_REQUEST_FILES_LIMIT = 3000;
-
-async function changedPathsBetween(
-  base: string,
-  head: string,
-): Promise<string[]> {
-  const paths = await gitInterface.diff([
-    '--name-only',
-    '-z',
-    base,
-    head,
-    '--',
-  ]);
-  return paths.split('\0').filter(Boolean);
-}
 
 function toRepositoryPath(filePath: string): string {
   return filePath.split(path.sep).join('/');
@@ -409,7 +396,7 @@ export async function run(): Promise<void> {
         // Option 2: Compare against base (default to previous commit)
         validateGitRevision(compareBase);
         try {
-          changedFiles = await changedPathsBetween(compareBase, 'HEAD');
+          changedFiles = await changedPathsBetween(git, compareBase, 'HEAD');
           core.info(
             `Comparing against ${compareBase}, found changed files: ${changedFiles.join('\n')}`,
           );
@@ -435,7 +422,7 @@ export async function run(): Promise<void> {
         validateCommitSha(beforeSha, 'before commit');
         validateCommitSha(afterSha, 'after commit');
         try {
-          changedFiles = await changedPathsBetween(beforeSha, afterSha);
+          changedFiles = await changedPathsBetween(git, beforeSha, afterSha);
           core.info(
             `Comparing ${beforeSha}..${afterSha}, found changed files: ${changedFiles.join('\n')}`,
           );

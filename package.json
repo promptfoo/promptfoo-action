@@ -37,7 +37,7 @@
     "dotenv": "^18.0.1",
     "glob": "^14.0.6",
     "js-yaml": "^5.2.3",
-    "simple-git": "^4.0.0"
+    "simple-git": "^4.1.0"
   },
   "overrides": {
     "promptfoo@0.126.0": {
