@@ -37244,6 +37244,12 @@ function extractFileDependencies(configPath) {
   }
 }
 
+// src/utils/git.ts
+async function changedPathsBetween(git2, base, head) {
+  const paths = await git2.diff(["--name-only", "-z", base, head, "--"]);
+  return paths.split("\0").filter(Boolean);
+}
+
 // src/utils/inputs.ts
 function parseStrictPositiveInt(value, name) {
   const n = Number(value);
@@ -37554,18 +37560,8 @@ function formatRepeatCommentMarkdown(summary2) {
 }
 
 // src/main.ts
-var gitInterface = No();
+var git = No();
 var GITHUB_PULL_REQUEST_FILES_LIMIT = 3e3;
-async function changedPathsBetween(base, head) {
-  const paths = await gitInterface.diff([
-    "--name-only",
-    "-z",
-    base,
-    head,
-    "--"
-  ]);
-  return paths.split("\0").filter(Boolean);
-}
 function toRepositoryPath(filePath) {
   return filePath.split(path6.sep).join("/");
 }
@@ -37854,7 +37850,7 @@ async function run() {
       } else {
         validateGitRevision(compareBase);
         try {
-          changedFiles = await changedPathsBetween(compareBase, "HEAD");
+          changedFiles = await changedPathsBetween(git, compareBase, "HEAD");
           info(
             `Comparing against ${compareBase}, found changed files: ${changedFiles.join("\n")}`
           );
@@ -37872,7 +37868,7 @@ async function run() {
         validateCommitSha(beforeSha, "before commit");
         validateCommitSha(afterSha, "after commit");
         try {
-          changedFiles = await changedPathsBetween(beforeSha, afterSha);
+          changedFiles = await changedPathsBetween(git, beforeSha, afterSha);
           info(
             `Comparing ${beforeSha}..${afterSha}, found changed files: ${changedFiles.join("\n")}`
           );

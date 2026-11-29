@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simpleGit } from 'simple-git';
 import { expect, test } from 'vitest';
+import { changedPathsBetween } from '../src/utils/git';
 
 test('compares push revisions and a configured base against HEAD', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'promptfoo-action-git-'));
@@ -34,19 +35,13 @@ test('compares push revisions and a configured base against HEAD', async () => {
     commit('Update prompt');
     const after = git('rev-parse', 'HEAD');
 
-    for (const [base, head] of [
-      [before, after],
-      ['HEAD^', 'HEAD'],
-    ]) {
-      const changed = await simpleGit(dir).diff([
-        '--name-only',
-        '-z',
-        base,
-        head,
-        '--',
-      ]);
-      expect(changed.split('\0').filter(Boolean)).toEqual(['café.txt']);
-    }
+    const client = simpleGit(dir);
+    expect(await changedPathsBetween(client, before, after)).toEqual([
+      'café.txt',
+    ]);
+    expect(await changedPathsBetween(client, 'HEAD^', 'HEAD')).toEqual([
+      'café.txt',
+    ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
