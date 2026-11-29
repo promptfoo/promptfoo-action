@@ -40,7 +40,7 @@
     "simple-git": "^4.0.0"
   },
   "overrides": {
-    "promptfoo@0.125.1": {
+    "promptfoo@0.126.0": {
       "@hono/node-server": "2.1.9"
     },
     "uuid": "^14.0.0"
