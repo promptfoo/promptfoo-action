@@ -41,7 +41,7 @@
   },
   "overrides": {
     "promptfoo@0.126.0": {
-      "@hono/node-server": "2.1.9"
+      "@hono/node-server": "2.1.11"
     },
     "uuid": "^14.0.0"
   },
