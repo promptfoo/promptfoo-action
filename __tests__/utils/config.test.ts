@@ -108,6 +108,33 @@ tests:
     ).toEqual([expected]);
   });
 
+  it.each([
+    ['file://cases/{1..99999999}.yaml', 'cases/'],
+    ['file:///test/working/cases/*.yaml', 'cases/'],
+    ['file://*.yaml', './'],
+    ['file://{{ env.TEST_SOURCE }}', './'],
+  ])('should track %s without expanding test globs', (source, expected) => {
+    mockFs.readFileSync.mockReturnValue(`tests: '${source}'\n`);
+
+    expect(
+      extractFileDependencies('/test/working/promptfooconfig.yaml'),
+    ).toEqual([expected]);
+    expect(mockGlob.sync).not.toHaveBeenCalled();
+  });
+
+  it('should keep valid tests following empty entries and exclude paths outside the workspace', () => {
+    mockFs.readFileSync.mockReturnValue(`
+tests:
+  - null
+  - file:///outside/cases.yaml
+  - tests/cases#prod.yaml
+`);
+
+    expect(
+      extractFileDependencies('/test/working/promptfooconfig.yaml'),
+    ).toEqual(['tests/cases#prod.yaml']);
+  });
+
   it('should track test arrays without replacing Promptfoo test loading', () => {
     mockFs.readFileSync.mockReturnValue(`
 tests:
@@ -192,14 +219,14 @@ defaultTest:
     ).toEqual([expected]);
   });
 
-  it('should leave templated default-test loading to Promptfoo', () => {
+  it('should conservatively watch the workspace for a templated default test', () => {
     mockFs.readFileSync.mockReturnValue(
       'defaultTest: file://{{ env.DEFAULT_TEST_PATH }}\n',
     );
 
     expect(
       extractFileDependencies('/test/working/promptfooconfig.yaml'),
-    ).toEqual([]);
+    ).toEqual(['./']);
   });
 
   it('should ignore unsupported default-test strings', () => {

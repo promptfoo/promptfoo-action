@@ -67,9 +67,7 @@ export function extractFileDependencies(configPath: string): string[] {
           throw new Error(`${source} contains an invalid null byte`);
         }
 
-        const absolutePath = path.isAbsolute(filePath)
-          ? path.normalize(filePath)
-          : path.resolve(path.join(configDir, filePath));
+        const absolutePath = path.resolve(configDir, filePath);
         if (!isPathInside(dependencyRoot, absolutePath)) {
           throw new Error(
             `${source} must stay within the repository workspace`,
@@ -220,53 +218,76 @@ export function extractFileDependencies(configPath: string): string[] {
       }
     };
 
-    // Process defaultTest
-    if (config.defaultTest) {
-      if (typeof config.defaultTest === 'string') {
-        if (
-          config.defaultTest.startsWith('file://') &&
-          !/\{[{%#]/.test(config.defaultTest)
-        ) {
-          processFileUrl(config.defaultTest);
-        }
-      } else {
-        extractVarFiles(config.defaultTest.vars);
-        extractAssertFiles(config.defaultTest.assert);
-      }
-    }
-
-    const processTestFile = (source: string): void => {
-      if (
-        /^[a-z][a-z\d+.-]*:\/\//i.test(source) &&
-        !source.startsWith('file://')
-      ) {
+    const watchTestPath = (filePath: string): void => {
+      if (/\{[{%#]/.test(filePath)) {
+        dependencies.add(`${cwd}${path.sep}`);
         return;
       }
 
-      let filePath = source
-        .replace(/^file:\/\//, '')
-        .replace(/(\.xlsx?)#[^/\\]*$/i, '$1');
+      // Test globs only need a watch directory for change detection. Keeping
+      // the static prefix also covers deletions without enumerating matches.
+      const globPath = filePath.replace(/\\/g, '/');
+      const magic = globPath.search(/[*?[{]/);
+      const watchPath =
+        magic === -1
+          ? filePath
+          : globPath.slice(0, globPath.lastIndexOf('/', magic) + 1) || '.';
+      const absolutePath = resolveConfigDependency(
+        watchPath,
+        'test dependency',
+      );
+      if (absolutePath) {
+        dependencies.add(
+          magic === -1 ? absolutePath : path.join(absolutePath, './'),
+        );
+      }
+    };
+
+    const watchTestSource = (source: string): void => {
+      let filePath = source.replace(/^file:\/\//, '');
+      if (filePath.includes('://')) {
+        return;
+      }
+
+      // Strip a workbook's sheet name or a script's function selector.
+      const basename = path.basename(filePath);
+      const sheet = /\.xlsx?#/i.exec(basename);
+      if (sheet) {
+        const suffixLength =
+          basename.length - sheet.index - sheet[0].length + 1;
+        filePath = filePath.slice(0, -suffixLength);
+      }
       const selector = filePath.lastIndexOf(':');
       if (
         selector > 1 &&
-        /\.(?:py|[cm]?[jt]s)$/i.test(filePath.slice(0, selector))
+        /\.(?:py|[cm]?[jt]s)$/.test(filePath.slice(0, selector))
       ) {
         filePath = filePath.slice(0, selector);
       }
-      processFileUrl(`file://${filePath}`);
+      watchTestPath(filePath);
     };
 
-    if (config.tests) {
-      const tests = Array.isArray(config.tests) ? config.tests : [config.tests];
-      for (const test of tests) {
-        if (typeof test === 'string') {
-          processTestFile(test);
-        } else if (test.path) {
-          processTestFile(test.path);
-        } else {
-          extractVarFiles(test.vars);
-          extractAssertFiles(test.assert);
-        }
+    const extractInlineTest = (test: PromptfooTestConfig): void => {
+      extractVarFiles(test.vars);
+      extractAssertFiles(test.assert);
+    };
+
+    const { defaultTest, tests } = config;
+    if (typeof defaultTest === 'string') {
+      if (defaultTest.startsWith('file://')) {
+        watchTestPath(defaultTest.slice('file://'.length));
+      }
+    } else if (defaultTest) {
+      extractInlineTest(defaultTest);
+    }
+
+    for (const test of Array.isArray(tests) ? tests : [tests]) {
+      if (typeof test === 'string') {
+        watchTestSource(test);
+      } else if (test && typeof test.path === 'string') {
+        watchTestSource(test.path);
+      } else if (test) {
+        extractInlineTest(test);
       }
     }
 
@@ -276,7 +297,7 @@ export function extractFileDependencies(configPath: string): string[] {
       const repositoryPath = relativePath.split(path.sep).join('/');
       // Preserve trailing slash for directories
       if (/[\\/]$/.test(dep) && !repositoryPath.endsWith('/')) {
-        return `${repositoryPath}/`;
+        return `${repositoryPath || '.'}/`;
       }
       return repositoryPath;
     });
