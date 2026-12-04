@@ -37164,9 +37164,14 @@ function extractFileDependencies(configPath) {
         }
         const basePath = baseParts.join("/");
         if (basePath) {
-          dependencies.add(
-            isProvider ? path5.resolve(configDir, basePath) : path5.resolve(path5.join(configDir, basePath))
+          const absoluteBasePath = resolveConfigDependency(
+            basePath,
+            "config dependency watch directory",
+            isProvider
           );
+          if (absoluteBasePath) {
+            dependencies.add(absoluteBasePath);
+          }
         }
       } else if (isDirectory2(absolutePath)) {
         const directoryPath = fileUrl.endsWith("/") ? `${absolutePath.replace(/[\\/]+$/, "")}${path5.sep}` : absolutePath;

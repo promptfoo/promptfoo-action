@@ -146,11 +146,14 @@ export function extractFileDependencies(configPath: string): string[] {
         // Joining the original segments preserves an absolute provider's root.
         const basePath = baseParts.join('/');
         if (basePath) {
-          dependencies.add(
-            isProvider
-              ? path.resolve(configDir, basePath)
-              : path.resolve(path.join(configDir, basePath)),
+          const absoluteBasePath = resolveConfigDependency(
+            basePath,
+            'config dependency watch directory',
+            isProvider,
           );
+          if (absoluteBasePath) {
+            dependencies.add(absoluteBasePath);
+          }
         }
       } else if (isDirectory(absolutePath)) {
         // It's a directory, preserve trailing slash if it was there
