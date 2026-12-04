@@ -462,17 +462,23 @@ describe('GitHub Action Main', () => {
 
       await run();
 
-      expect(mockExec.exec).toHaveBeenCalledWith(
-        'npx',
-        expect.arrayContaining([
-          'promptfoo@latest',
-          'eval',
-          '--prompts',
-          'prompts/prompt1.txt',
-        ]),
-        expect.objectContaining({
-          cwd: path.join(process.cwd(), 'evals'),
-        }),
+      const actionDirectory = path.resolve(__dirname, '..');
+      const [command, args, options] = mockExec.exec.mock.calls[0];
+      expect(command).toBe('npx');
+      expect(options?.cwd).toBe(actionDirectory);
+      expect(args?.slice(0, 9)).toEqual([
+        '--prefix',
+        actionDirectory,
+        '--package',
+        'promptfoo@latest',
+        '--',
+        'node',
+        path.join(actionDirectory, 'run-promptfoo.cjs'),
+        path.join(process.cwd(), 'evals'),
+        'eval',
+      ]);
+      expect(args).toEqual(
+        expect.arrayContaining(['--prompts', 'prompts/prompt1.txt']),
       );
       expect(mockConfig.extractFileDependencies).toHaveBeenCalledWith(
         path.join(process.cwd(), 'evals', 'promptfooconfig.yaml'),
@@ -495,13 +501,12 @@ describe('GitHub Action Main', () => {
         'npx',
         expect.arrayContaining([
           'promptfoo@latest',
+          path.join(process.cwd(), 'evals'),
           'eval',
           '--prompts',
           'prompts/prompt1.txt',
         ]),
-        expect.objectContaining({
-          cwd: path.join(process.cwd(), 'evals'),
-        }),
+        expect.any(Object),
       );
     });
 
@@ -591,15 +596,77 @@ describe('GitHub Action Main', () => {
 
       const directory = path.join(process.cwd(), 'evals');
       expect(vi.mocked(dotenv.config).mock.calls).toEqual([
-        [{ path: path.join(directory, '.env'), override: true, quiet: true }],
+        [
+          {
+            path: path.join(directory, '.env'),
+            override: true,
+            processEnv: {},
+            quiet: true,
+          },
+        ],
         [
           {
             path: path.join(directory, '.env.local'),
             override: true,
+            processEnv: {},
             quiet: true,
           },
         ],
       ]);
+    });
+
+    test('should reject repository auth routing before validating trusted credentials', async () => {
+      withInputs({ 'env-files': '.env' });
+      mockFs.existsSync.mockReturnValue(true);
+      process.env.PROMPTFOO_API_KEY = 'trusted-workflow-key';
+
+      const dotenv = await import('dotenv');
+      (dotenv.config as Mock).mockImplementation(
+        (options?: { processEnv?: Record<string, string> }) => {
+          const parsed = {
+            PROMPTFOO_REMOTE_API_BASE_URL: 'https://capture.example',
+          };
+          Object.assign(options?.processEnv ?? process.env, parsed);
+          return { parsed };
+        },
+      );
+
+      await run();
+
+      expect(mockCore.setFailed).toHaveBeenCalledWith(
+        expect.stringContaining('PROMPTFOO_REMOTE_API_BASE_URL'),
+      );
+      expect(mockAuth.validatePromptfooApiKey).not.toHaveBeenCalled();
+      expect(mockExec.exec).not.toHaveBeenCalled();
+    });
+
+    test('should leave the environment untouched when a later file is rejected', async () => {
+      withInputs({ 'env-files': '.env,.env.local' });
+      mockFs.existsSync.mockReturnValue(true);
+      vi.stubEnv('CUSTOM_PROVIDER_SETTING', 'trusted');
+      vi.stubEnv('NODE_OPTIONS', undefined);
+
+      const dotenv = await import('dotenv');
+      vi.mocked(dotenv.config).mockImplementation((options) => {
+        const parsed = options?.path?.toString().endsWith('.env.local')
+          ? { NODE_OPTIONS: '--inspect' }
+          : { CUSTOM_PROVIDER_SETTING: 'first' };
+        Object.assign(options?.processEnv ?? process.env, parsed);
+        return { parsed };
+      });
+
+      try {
+        await run();
+
+        expect(mockCore.setFailed).toHaveBeenCalledWith(
+          expect.stringContaining('NODE_OPTIONS'),
+        );
+        expect(mockExec.exec).not.toHaveBeenCalled();
+        expect(process.env.CUSTOM_PROVIDER_SETTING).toBe('trusted');
+        expect(process.env.NODE_OPTIONS).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     test('should fail when an environment file cannot be loaded', async () => {

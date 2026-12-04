@@ -19920,207 +19920,6 @@ var require_lib = __commonJS({
   }
 });
 
-// node_modules/dotenv/dist/index.cjs
-var require_dist = __commonJS({
-  "node_modules/dotenv/dist/index.cjs"(exports2, module2) {
-    var j4 = (e, n) => () => {
-      try {
-        return n || e((n = { exports: {} }).exports, n), n.exports;
-      } catch (t2) {
-        throw n = 0, t2;
-      }
-    };
-    var R3 = j4((Z4, N4) => {
-      function T3(e) {
-        return typeof e == "string" ? !["false", "0", "no", "off", ""].includes(e.toLowerCase()) : !!e;
-      }
-      function U4(e = process.env) {
-        let n = {};
-        for (let t2 of ["ENCODING", "PATH", "QUIET", "DEBUG", "OVERRIDE", "FAST"]) {
-          let r8 = e[`DOTENV_${t2}`] != null ? e[`DOTENV_${t2}`] : e[`DOTENV_CONFIG_${t2}`];
-          r8 != null && (n[t2.toLowerCase()] = t2 === "ENCODING" || t2 === "PATH" ? r8 : T3(r8));
-        }
-        return n;
-      }
-      N4.exports = { parseBoolean: T3, optionsFromEnv: U4 };
-    });
-    var P4 = j4((ee4, b2) => {
-      var F4 = require("fs"), _3 = require("path"), B3 = require("os"), { URL: L3, fileURLToPath: Q4 } = require("url"), { parseBoolean: $4, optionsFromEnv: I4 } = R3(), G4 = /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/mg, y3 = new Uint8Array(256);
-      for (let e = 48; e <= 57; e++) y3[e] = 1;
-      for (let e = 65; e <= 90; e++) y3[e] = 1;
-      for (let e = 97; e <= 122; e++) y3[e] = 1;
-      y3[45] = 1;
-      y3[46] = 1;
-      y3[95] = 1;
-      function H4(e) {
-        let n = {}, t2 = e.toString();
-        t2 = t2.replace(/\r\n?/mg, `
-`);
-        let r8;
-        for (; (r8 = G4.exec(t2)) != null; ) {
-          let o2 = r8[1], i = r8[2] || "";
-          i = i.trim();
-          let c3 = i[0];
-          i = i.replace(/^(['"`])([\s\S]*)\1$/mg, "$2"), c3 === '"' && (i = i.replace(/\\n/g, `
-`), i = i.replace(/\\r/g, "\r")), n[o2] = i;
-        }
-        return n;
-      }
-      function g3(e) {
-        return e <= 32 ? e === 32 || e >= 9 && e <= 13 : e >= 160 && (e === 160 || e === 5760 || e >= 8192 && e <= 8202 || e === 8232 || e === 8233 || e === 8239 || e === 8287 || e === 12288 || e === 65279);
-      }
-      function O4(e) {
-        return e === 10 || e === 8232 || e === 8233;
-      }
-      function V4(e) {
-        let n = {}, t2 = typeof e == "string" ? e : e.toString();
-        t2.indexOf("\r") !== -1 && (t2 = t2.replace(/\r\n?/g, `
-`));
-        let r8 = t2.length, o2 = 0;
-        for (; o2 < r8; ) {
-          let i = t2.charCodeAt(o2);
-          for (; o2 < r8 && g3(i); ) o2++, i = t2.charCodeAt(o2);
-          if (o2 >= r8) break;
-          if (i === 35) {
-            for (; o2 < r8 && !O4(t2.charCodeAt(o2)); ) o2++;
-            continue;
-          }
-          let c3 = -1;
-          if (i === 101 && o2 + 6 < r8 && t2.charCodeAt(o2 + 1) === 120 && t2.charCodeAt(o2 + 2) === 112 && t2.charCodeAt(o2 + 3) === 111 && t2.charCodeAt(o2 + 4) === 114 && t2.charCodeAt(o2 + 5) === 116) {
-            let u3 = t2.charCodeAt(o2 + 6);
-            if (g3(u3)) {
-              let s = o2 + 7;
-              for (; s < r8 && g3(t2.charCodeAt(s)); ) s++;
-              y3[t2.charCodeAt(s)] && (c3 = o2 + 6, o2 = s);
-            } else i = t2.charCodeAt(o2);
-          }
-          let E3 = o2, p2 = 0;
-          for (; o2 < r8 && (p2 = t2.charCodeAt(o2), y3[p2]); ) o2++;
-          if (o2 === E3) {
-            for (; o2 < r8 && !O4(t2.charCodeAt(o2)); ) o2++;
-            continue;
-          }
-          let k3 = t2.slice(E3, o2), D5 = o2;
-          if (o2 >= r8 && (p2 = 0), g3(p2)) do
-            o2++, p2 = o2 < r8 ? t2.charCodeAt(o2) : 0;
-          while (g3(p2));
-          if (p2 === 61) o2++;
-          else if (p2 === 58 && o2 === D5 && o2 + 1 < r8 && g3(t2.charCodeAt(o2 + 1))) o2 += 2;
-          else {
-            for (o2 = c3 === -1 ? D5 : c3; o2 < r8 && !O4(t2.charCodeAt(o2)); ) o2++;
-            continue;
-          }
-          let d2 = o2, l2 = o2;
-          for (; l2 < r8 && g3(t2.charCodeAt(l2)); ) l2++;
-          let C3 = t2.charCodeAt(l2), a, q3 = false;
-          if (C3 === 39 || C3 === 34 || C3 === 96) {
-            let u3 = t2[l2], s = t2.indexOf(u3, l2 + 1), f2 = -1, h = -1;
-            for (; s !== -1; ) {
-              let x2 = t2.charCodeAt(s - 1) === 92, w2 = s + 1;
-              for (; w2 < r8 && !O4(t2.charCodeAt(w2)) && g3(t2.charCodeAt(w2)); ) w2++;
-              if ((w2 === r8 || O4(t2.charCodeAt(w2)) || t2.charCodeAt(w2) === 35) && (f2 = s, h = w2), !x2) break;
-              s = t2.indexOf(u3, s + 1);
-            }
-            if (f2 !== -1) {
-              if (a = t2.slice(l2 + 1, f2), o2 = h, t2.charCodeAt(o2) === 35) for (; o2 < r8 && !O4(t2.charCodeAt(o2)); ) o2++;
-              q3 = true;
-            }
-          }
-          if (!q3) {
-            let u3 = t2.indexOf(`
-`, d2);
-            u3 === -1 && (u3 = r8);
-            let s;
-            if (r8 < 4096) s = t2.indexOf("#", d2), (s === -1 || s > u3) && (s = u3);
-            else for (s = d2; s < u3 && t2.charCodeAt(s) !== 35; ) s++;
-            let f2 = d2, h = s;
-            for (; f2 < h && g3(t2.charCodeAt(f2)); ) f2++;
-            for (; h > f2 && g3(t2.charCodeAt(h - 1)); ) h--;
-            let x2 = t2.charCodeAt(f2);
-            if (a = t2.slice(f2, h), a.includes("\u2028") || a.includes("\u2029") ? a = a.replace(/^(['"`])([\s\S]*)\1$/mg, "$2") : h - f2 >= 2 && (x2 === 39 || x2 === 34 || x2 === 96) && t2.charCodeAt(h - 1) === x2 && (a = t2.slice(f2 + 1, h - 1)), o2 = s, s < u3) for (; o2 < r8 && !O4(t2.charCodeAt(o2)); ) o2++;
-          }
-          C3 === 34 && (q3 || l2 < o2) && a.indexOf("\\") !== -1 && (a = a.replace(/\\n/g, `
-`).replace(/\\r/g, "\r")), n[k3] = a;
-        }
-        return n;
-      }
-      function J4(e, n) {
-        return n && $4(n.fast) ? V4(e) : H4(e);
-      }
-      function v2(e) {
-        console.log(`\u2506 ${e}`);
-      }
-      function W3(e) {
-        console.error(`\u25C7 ${e}`);
-      }
-      function S3(e) {
-        return e[0] === "~" ? _3.join(B3.homedir(), e.slice(1)) : e;
-      }
-      function K4(e = {}) {
-        let n = { ...e };
-        for (let t2 of Object.keys(n)) n[t2] === void 0 && delete n[t2];
-        return { ...I4(), ...n };
-      }
-      function M4(e) {
-        e = K4(e);
-        let n = _3.resolve(process.cwd(), ".env"), t2 = "utf8", r8 = process.env;
-        e && e.processEnv != null && (r8 = e.processEnv);
-        let o2 = $4(e && e.debug);
-        e && e.encoding ? t2 = e.encoding : o2 && v2("no encoding is specified (UTF-8 is used by default)");
-        let i = [n];
-        if (e && e.path) if (!Array.isArray(e.path)) i = [S3(e.path)];
-        else {
-          i = [];
-          for (let d2 of e.path) i.push(S3(d2));
-        }
-        let c3, E3 = {}, p2 = { fast: e.fast };
-        for (let d2 of i) try {
-          let l2 = A4.parse(F4.readFileSync(d2, { encoding: t2 }), p2);
-          A4.populate(E3, l2, e);
-        } catch (l2) {
-          o2 && v2(`failed to load ${d2} ${l2.message}`), c3 = l2;
-        }
-        let k3 = A4.populate(r8, E3, e), D5 = $4(Object.prototype.hasOwnProperty.call(e, "quiet") ? e.quiet : I4(r8).quiet);
-        if (o2 || !D5) {
-          let d2 = Object.keys(k3).length, l2 = [];
-          for (let C3 of i) try {
-            let a = _3.relative(process.cwd(), C3 instanceof L3 ? Q4(C3) : C3);
-            l2.push(a);
-          } catch (a) {
-            o2 && v2(`failed to load ${C3} ${a.message}`), c3 = a;
-          }
-          W3(`injected env (${d2}) from ${l2.join(",")}`);
-        }
-        return c3 ? { parsed: E3, error: c3 } : { parsed: E3 };
-      }
-      function Y4(e) {
-        return A4.configDotenv(e);
-      }
-      function z4(e, n, t2 = {}) {
-        let r8 = $4(t2 && t2.debug), o2 = $4(t2 && t2.override), i = {};
-        if (e === null || typeof e != "object" || n === null || typeof n != "object") {
-          let c3 = new Error("OBJECT_REQUIRED: Please check the processEnv argument being passed to populate");
-          throw c3.code = "OBJECT_REQUIRED", c3;
-        }
-        for (let c3 of Object.keys(n)) Object.prototype.hasOwnProperty.call(e, c3) ? (o2 === true && (e[c3] = n[c3], i[c3] = n[c3]), r8 && v2(o2 === true ? `"${c3}" is already defined and WAS overwritten` : `"${c3}" is already defined and was NOT overwritten`)) : (e[c3] = n[c3], i[c3] = n[c3]);
-        return i;
-      }
-      var A4 = { configDotenv: M4, config: Y4, parse: J4, populate: z4 };
-      b2.exports.configDotenv = A4.configDotenv;
-      b2.exports.config = A4.config;
-      b2.exports.parse = A4.parse;
-      b2.exports.populate = A4.populate;
-      b2.exports = A4;
-    });
-    var m3 = P4();
-    module2.exports = m3;
-    module2.exports.config = m3.config;
-    module2.exports.configDotenv = m3.configDotenv;
-    module2.exports.parse = m3.parse;
-    module2.exports.populate = m3.populate;
-  }
-});
-
 // node_modules/@kwsites/file-exists/node_modules/ms/index.js
 var require_ms = __commonJS({
   "node_modules/@kwsites/file-exists/node_modules/ms/index.js"(exports2, module2) {
@@ -20814,7 +20613,7 @@ var require_src2 = __commonJS({
 });
 
 // node_modules/@kwsites/file-exists/dist/index.js
-var require_dist2 = __commonJS({
+var require_dist = __commonJS({
   "node_modules/@kwsites/file-exists/dist/index.js"(exports2) {
     "use strict";
     function __export2(m3) {
@@ -21474,7 +21273,7 @@ var require_src3 = __commonJS({
 });
 
 // node_modules/@kwsites/promise-deferred/dist/index.js
-var require_dist3 = __commonJS({
+var require_dist2 = __commonJS({
   "node_modules/@kwsites/promise-deferred/dist/index.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
@@ -21512,6 +21311,207 @@ var require_dist3 = __commonJS({
     exports2.deferred = deferred;
     exports2.createDeferred = deferred;
     exports2.default = deferred;
+  }
+});
+
+// node_modules/dotenv/dist/index.cjs
+var require_dist3 = __commonJS({
+  "node_modules/dotenv/dist/index.cjs"(exports2, module2) {
+    var j4 = (e, n) => () => {
+      try {
+        return n || e((n = { exports: {} }).exports, n), n.exports;
+      } catch (t2) {
+        throw n = 0, t2;
+      }
+    };
+    var R3 = j4((Z4, N4) => {
+      function T3(e) {
+        return typeof e == "string" ? !["false", "0", "no", "off", ""].includes(e.toLowerCase()) : !!e;
+      }
+      function U4(e = process.env) {
+        let n = {};
+        for (let t2 of ["ENCODING", "PATH", "QUIET", "DEBUG", "OVERRIDE", "FAST"]) {
+          let r8 = e[`DOTENV_${t2}`] != null ? e[`DOTENV_${t2}`] : e[`DOTENV_CONFIG_${t2}`];
+          r8 != null && (n[t2.toLowerCase()] = t2 === "ENCODING" || t2 === "PATH" ? r8 : T3(r8));
+        }
+        return n;
+      }
+      N4.exports = { parseBoolean: T3, optionsFromEnv: U4 };
+    });
+    var P4 = j4((ee4, b2) => {
+      var F4 = require("fs"), _3 = require("path"), B3 = require("os"), { URL: L3, fileURLToPath: Q4 } = require("url"), { parseBoolean: $4, optionsFromEnv: I4 } = R3(), G4 = /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/mg, y3 = new Uint8Array(256);
+      for (let e = 48; e <= 57; e++) y3[e] = 1;
+      for (let e = 65; e <= 90; e++) y3[e] = 1;
+      for (let e = 97; e <= 122; e++) y3[e] = 1;
+      y3[45] = 1;
+      y3[46] = 1;
+      y3[95] = 1;
+      function H4(e) {
+        let n = {}, t2 = e.toString();
+        t2 = t2.replace(/\r\n?/mg, `
+`);
+        let r8;
+        for (; (r8 = G4.exec(t2)) != null; ) {
+          let o2 = r8[1], i = r8[2] || "";
+          i = i.trim();
+          let c3 = i[0];
+          i = i.replace(/^(['"`])([\s\S]*)\1$/mg, "$2"), c3 === '"' && (i = i.replace(/\\n/g, `
+`), i = i.replace(/\\r/g, "\r")), n[o2] = i;
+        }
+        return n;
+      }
+      function g3(e) {
+        return e <= 32 ? e === 32 || e >= 9 && e <= 13 : e >= 160 && (e === 160 || e === 5760 || e >= 8192 && e <= 8202 || e === 8232 || e === 8233 || e === 8239 || e === 8287 || e === 12288 || e === 65279);
+      }
+      function O4(e) {
+        return e === 10 || e === 8232 || e === 8233;
+      }
+      function V4(e) {
+        let n = {}, t2 = typeof e == "string" ? e : e.toString();
+        t2.indexOf("\r") !== -1 && (t2 = t2.replace(/\r\n?/g, `
+`));
+        let r8 = t2.length, o2 = 0;
+        for (; o2 < r8; ) {
+          let i = t2.charCodeAt(o2);
+          for (; o2 < r8 && g3(i); ) o2++, i = t2.charCodeAt(o2);
+          if (o2 >= r8) break;
+          if (i === 35) {
+            for (; o2 < r8 && !O4(t2.charCodeAt(o2)); ) o2++;
+            continue;
+          }
+          let c3 = -1;
+          if (i === 101 && o2 + 6 < r8 && t2.charCodeAt(o2 + 1) === 120 && t2.charCodeAt(o2 + 2) === 112 && t2.charCodeAt(o2 + 3) === 111 && t2.charCodeAt(o2 + 4) === 114 && t2.charCodeAt(o2 + 5) === 116) {
+            let u3 = t2.charCodeAt(o2 + 6);
+            if (g3(u3)) {
+              let s = o2 + 7;
+              for (; s < r8 && g3(t2.charCodeAt(s)); ) s++;
+              y3[t2.charCodeAt(s)] && (c3 = o2 + 6, o2 = s);
+            } else i = t2.charCodeAt(o2);
+          }
+          let E3 = o2, p2 = 0;
+          for (; o2 < r8 && (p2 = t2.charCodeAt(o2), y3[p2]); ) o2++;
+          if (o2 === E3) {
+            for (; o2 < r8 && !O4(t2.charCodeAt(o2)); ) o2++;
+            continue;
+          }
+          let k3 = t2.slice(E3, o2), D5 = o2;
+          if (o2 >= r8 && (p2 = 0), g3(p2)) do
+            o2++, p2 = o2 < r8 ? t2.charCodeAt(o2) : 0;
+          while (g3(p2));
+          if (p2 === 61) o2++;
+          else if (p2 === 58 && o2 === D5 && o2 + 1 < r8 && g3(t2.charCodeAt(o2 + 1))) o2 += 2;
+          else {
+            for (o2 = c3 === -1 ? D5 : c3; o2 < r8 && !O4(t2.charCodeAt(o2)); ) o2++;
+            continue;
+          }
+          let d2 = o2, l2 = o2;
+          for (; l2 < r8 && g3(t2.charCodeAt(l2)); ) l2++;
+          let C3 = t2.charCodeAt(l2), a, q3 = false;
+          if (C3 === 39 || C3 === 34 || C3 === 96) {
+            let u3 = t2[l2], s = t2.indexOf(u3, l2 + 1), f2 = -1, h = -1;
+            for (; s !== -1; ) {
+              let x2 = t2.charCodeAt(s - 1) === 92, w2 = s + 1;
+              for (; w2 < r8 && !O4(t2.charCodeAt(w2)) && g3(t2.charCodeAt(w2)); ) w2++;
+              if ((w2 === r8 || O4(t2.charCodeAt(w2)) || t2.charCodeAt(w2) === 35) && (f2 = s, h = w2), !x2) break;
+              s = t2.indexOf(u3, s + 1);
+            }
+            if (f2 !== -1) {
+              if (a = t2.slice(l2 + 1, f2), o2 = h, t2.charCodeAt(o2) === 35) for (; o2 < r8 && !O4(t2.charCodeAt(o2)); ) o2++;
+              q3 = true;
+            }
+          }
+          if (!q3) {
+            let u3 = t2.indexOf(`
+`, d2);
+            u3 === -1 && (u3 = r8);
+            let s;
+            if (r8 < 4096) s = t2.indexOf("#", d2), (s === -1 || s > u3) && (s = u3);
+            else for (s = d2; s < u3 && t2.charCodeAt(s) !== 35; ) s++;
+            let f2 = d2, h = s;
+            for (; f2 < h && g3(t2.charCodeAt(f2)); ) f2++;
+            for (; h > f2 && g3(t2.charCodeAt(h - 1)); ) h--;
+            let x2 = t2.charCodeAt(f2);
+            if (a = t2.slice(f2, h), a.includes("\u2028") || a.includes("\u2029") ? a = a.replace(/^(['"`])([\s\S]*)\1$/mg, "$2") : h - f2 >= 2 && (x2 === 39 || x2 === 34 || x2 === 96) && t2.charCodeAt(h - 1) === x2 && (a = t2.slice(f2 + 1, h - 1)), o2 = s, s < u3) for (; o2 < r8 && !O4(t2.charCodeAt(o2)); ) o2++;
+          }
+          C3 === 34 && (q3 || l2 < o2) && a.indexOf("\\") !== -1 && (a = a.replace(/\\n/g, `
+`).replace(/\\r/g, "\r")), n[k3] = a;
+        }
+        return n;
+      }
+      function J4(e, n) {
+        return n && $4(n.fast) ? V4(e) : H4(e);
+      }
+      function v2(e) {
+        console.log(`\u2506 ${e}`);
+      }
+      function W3(e) {
+        console.error(`\u25C7 ${e}`);
+      }
+      function S3(e) {
+        return e[0] === "~" ? _3.join(B3.homedir(), e.slice(1)) : e;
+      }
+      function K4(e = {}) {
+        let n = { ...e };
+        for (let t2 of Object.keys(n)) n[t2] === void 0 && delete n[t2];
+        return { ...I4(), ...n };
+      }
+      function M4(e) {
+        e = K4(e);
+        let n = _3.resolve(process.cwd(), ".env"), t2 = "utf8", r8 = process.env;
+        e && e.processEnv != null && (r8 = e.processEnv);
+        let o2 = $4(e && e.debug);
+        e && e.encoding ? t2 = e.encoding : o2 && v2("no encoding is specified (UTF-8 is used by default)");
+        let i = [n];
+        if (e && e.path) if (!Array.isArray(e.path)) i = [S3(e.path)];
+        else {
+          i = [];
+          for (let d2 of e.path) i.push(S3(d2));
+        }
+        let c3, E3 = {}, p2 = { fast: e.fast };
+        for (let d2 of i) try {
+          let l2 = A4.parse(F4.readFileSync(d2, { encoding: t2 }), p2);
+          A4.populate(E3, l2, e);
+        } catch (l2) {
+          o2 && v2(`failed to load ${d2} ${l2.message}`), c3 = l2;
+        }
+        let k3 = A4.populate(r8, E3, e), D5 = $4(Object.prototype.hasOwnProperty.call(e, "quiet") ? e.quiet : I4(r8).quiet);
+        if (o2 || !D5) {
+          let d2 = Object.keys(k3).length, l2 = [];
+          for (let C3 of i) try {
+            let a = _3.relative(process.cwd(), C3 instanceof L3 ? Q4(C3) : C3);
+            l2.push(a);
+          } catch (a) {
+            o2 && v2(`failed to load ${C3} ${a.message}`), c3 = a;
+          }
+          W3(`injected env (${d2}) from ${l2.join(",")}`);
+        }
+        return c3 ? { parsed: E3, error: c3 } : { parsed: E3 };
+      }
+      function Y4(e) {
+        return A4.configDotenv(e);
+      }
+      function z4(e, n, t2 = {}) {
+        let r8 = $4(t2 && t2.debug), o2 = $4(t2 && t2.override), i = {};
+        if (e === null || typeof e != "object" || n === null || typeof n != "object") {
+          let c3 = new Error("OBJECT_REQUIRED: Please check the processEnv argument being passed to populate");
+          throw c3.code = "OBJECT_REQUIRED", c3;
+        }
+        for (let c3 of Object.keys(n)) Object.prototype.hasOwnProperty.call(e, c3) ? (o2 === true && (e[c3] = n[c3], i[c3] = n[c3]), r8 && v2(o2 === true ? `"${c3}" is already defined and WAS overwritten` : `"${c3}" is already defined and was NOT overwritten`)) : (e[c3] = n[c3], i[c3] = n[c3]);
+        return i;
+      }
+      var A4 = { configDotenv: M4, config: Y4, parse: J4, populate: z4 };
+      b2.exports.configDotenv = A4.configDotenv;
+      b2.exports.config = A4.config;
+      b2.exports.parse = A4.parse;
+      b2.exports.populate = A4.populate;
+      b2.exports = A4;
+    });
+    var m3 = P4();
+    module2.exports = m3;
+    module2.exports.config = m3.config;
+    module2.exports.configDotenv = m3.configDotenv;
+    module2.exports.parse = m3.parse;
+    module2.exports.populate = m3.populate;
   }
 });
 
@@ -26917,7 +26917,6 @@ function getOctokit(token, options, ...additionalPlugins) {
 }
 
 // src/main.ts
-var dotenv = __toESM(require_dist());
 var fs8 = __toESM(require("fs"));
 
 // node_modules/glob/dist/esm/index.min.js
@@ -31313,10 +31312,10 @@ function Ne2(e, t2) {
 }
 
 // node_modules/simple-git/dist/index.mjs
-var import_file_exists = __toESM(require_dist2(), 1);
+var import_file_exists = __toESM(require_dist(), 1);
 var import_node_child_process = require("node:child_process");
 var import_debug = __toESM(require_src3(), 1);
-var import_promise_deferred = __toESM(require_dist3(), 1);
+var import_promise_deferred = __toESM(require_dist2(), 1);
 var import_node_path2 = require("node:path");
 var import_node_events2 = require("node:events");
 var A3 = class extends Error {
@@ -37244,6 +37243,104 @@ function extractFileDependencies(configPath) {
   }
 }
 
+// src/utils/env.ts
+var dotenv = __toESM(require_dist3());
+var FORBIDDEN_ENV_FILE_KEYS = /* @__PURE__ */ new Set([
+  "APPDATA",
+  "AWS_CONFIG_FILE",
+  "AWS_SHARED_CREDENTIALS_FILE",
+  "BASH_ENV",
+  "CI",
+  "COMSPEC",
+  "ENV",
+  "HOME",
+  "LOCALAPPDATA",
+  "NODE_COMPILE_CACHE",
+  "NODE_DEBUG",
+  "NODE_DEBUG_NATIVE",
+  "NODE_EXTRA_CA_CERTS",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "NODE_PRESERVE_SYMLINKS",
+  "NODE_REDIRECT_WARNINGS",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  "NODE_USE_ENV_PROXY",
+  "NODE_USE_SYSTEM_CA",
+  "NODE_V8_COVERAGE",
+  "PATHEXT",
+  "PERL5OPT",
+  "PROMPTFOO_API_KEY",
+  "PROMPTFOO_CLOUD_API_URL",
+  "PROMPTFOO_CONFIG_DIR",
+  "PROMPTFOO_FAILED_TEST_EXIT_CODE",
+  "PROMPTFOO_PASS_RATE_THRESHOLD",
+  "PROMPTFOO_REMOTE_API_BASE_URL",
+  "PYTHONEXECUTABLE",
+  "PYTHONHOME",
+  "PYTHONSTARTUP",
+  "RUBYOPT",
+  "SHELL",
+  "SSL_CERT_DIR",
+  "SSL_CERT_FILE",
+  "USERPROFILE",
+  "XDG_CONFIG_HOME"
+]);
+var FORBIDDEN_ENV_FILE_PREFIXES = [
+  "ACTIONS_",
+  "DOTENV_",
+  "DYLD_",
+  "GITHUB_",
+  "GIT_",
+  "LD_",
+  "OPENSSL_",
+  "PROMPTFOO_CACHE_",
+  "RUNNER_"
+];
+var CASE_INSENSITIVE_KEYS = /* @__PURE__ */ new Set([
+  "ALL_PROXY",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "PATH"
+]);
+function findForbiddenEnvFileKey(environment, platform2 = process.platform) {
+  return Object.keys(environment).find((key) => {
+    const upperCaseKey = key.toUpperCase();
+    if (CASE_INSENSITIVE_KEYS.has(upperCaseKey) || upperCaseKey.startsWith("NPM_CONFIG_")) {
+      return true;
+    }
+    const normalizedKey = platform2 === "win32" ? upperCaseKey : key;
+    return FORBIDDEN_ENV_FILE_KEYS.has(normalizedKey) || FORBIDDEN_ENV_FILE_PREFIXES.some(
+      (prefix) => normalizedKey.startsWith(prefix)
+    );
+  });
+}
+function readEnvironmentFile(envFilePath) {
+  const fileEnvironment = /* @__PURE__ */ Object.create(null);
+  const result = dotenv.config({
+    path: envFilePath,
+    override: true,
+    processEnv: fileEnvironment,
+    quiet: true
+  });
+  if (result.error) {
+    throw new PromptfooActionError(
+      `Failed to load ${envFilePath}: ${result.error.message}`,
+      ErrorCodes.ENV_FILE_LOAD_ERROR,
+      "Check that the file exists and has valid .env format"
+    );
+  }
+  const forbiddenKey = findForbiddenEnvFileKey(fileEnvironment);
+  if (forbiddenKey) {
+    throw new PromptfooActionError(
+      `Environment file ${envFilePath} sets forbidden process-control variable ${forbiddenKey}`,
+      ErrorCodes.INVALID_CONFIGURATION,
+      "Remove process, authentication-routing, and evaluation-policy control variables from repository environment files. Configure trusted controls in the workflow environment instead."
+    );
+  }
+  return fileEnvironment;
+}
+
 // src/utils/git.ts
 async function changedPathsBetween(git2, base, head) {
   const paths = await git2.diff(["--name-only", "-z", base, head, "--"]);
@@ -37755,35 +37852,19 @@ async function run() {
         );
       }
     }
-    if (envFiles) {
-      const envFileList = envFiles.split(",").map((f2) => f2.trim()).filter(Boolean);
-      for (const envFile of envFileList) {
-        const envFilePath = path6.join(workingDirectory, envFile);
-        if (fs8.existsSync(envFilePath)) {
-          info(`Loading environment variables from ${envFilePath}`);
-          const result = dotenv.config({
-            path: envFilePath,
-            override: true,
-            quiet: true
-          });
-          if (result.error) {
-            throw new PromptfooActionError(
-              `Failed to load ${envFilePath}: ${result.error.message}`,
-              ErrorCodes.ENV_FILE_LOAD_ERROR,
-              `Check that the file exists and has valid .env format`
-            );
-          } else {
-            info(`Successfully loaded ${envFilePath}`);
-          }
-        } else {
-          throw new PromptfooActionError(
-            `Environment file ${envFilePath} not found`,
-            ErrorCodes.ENV_FILE_NOT_FOUND,
-            `Make sure the file path is correct relative to ${workingDirectory}`
-          );
-        }
+    const fileEnvironments = envFiles.split(",").map((file) => file.trim()).filter(Boolean).map((file) => {
+      const filePath = path6.join(workingDirectory, file);
+      if (!fs8.existsSync(filePath)) {
+        throw new PromptfooActionError(
+          `Environment file ${filePath} not found`,
+          ErrorCodes.ENV_FILE_NOT_FOUND,
+          `Make sure the file path is correct relative to ${workingDirectory}`
+        );
       }
-    }
+      info(`Loading environment variables from ${filePath}`);
+      return readEnvironmentFile(filePath);
+    });
+    Object.assign(process.env, ...fileEnvironments);
     const providerInputs = {
       OPENAI_API_KEY: openaiApiKey,
       AZURE_OPENAI_API_KEY: azureApiKey,
@@ -38033,10 +38114,21 @@ async function run() {
       ...providerOverrides,
       ...process.env.PROMPTFOO_FAILED_TEST_EXIT_CODE ? { PROMPTFOO_FAILED_TEST_EXIT_CODE: failedTestExitCode.toString() } : {}
     };
+    const actionDirectory = path6.resolve(__dirname, "..");
     const exitCode = await exec(
       "npx",
-      [`promptfoo@${version}`, ...promptfooArgs],
-      { env, cwd: workingDirectory, ignoreReturnCode: true }
+      [
+        "--prefix",
+        actionDirectory,
+        "--package",
+        `promptfoo@${version}`,
+        "--",
+        "node",
+        path6.join(actionDirectory, "run-promptfoo.cjs"),
+        workingDirectory,
+        ...promptfooArgs
+      ],
+      { env, cwd: actionDirectory, ignoreReturnCode: true }
     );
     const isTestFailureExit = exitCode === failedTestExitCode;
     const isHardFailure = exitCode !== 0 && !isTestFailureExit;

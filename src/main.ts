@@ -1,7 +1,6 @@
 import * as core from '@actions/core';
 import * as exec from '@actions/exec';
 import * as github from '@actions/github';
-import * as dotenv from 'dotenv';
 import * as fs from 'fs';
 import * as glob from 'glob';
 import * as path from 'path';
@@ -15,6 +14,7 @@ import {
   setupCacheEnvironment,
 } from './utils/cache';
 import { extractFileDependencies } from './utils/config';
+import { readEnvironmentFile } from './utils/env';
 import {
   ErrorCodes,
   formatErrorMessage,
@@ -280,40 +280,25 @@ export async function run(): Promise<void> {
       }
     }
 
-    // Load .env files if specified
-    if (envFiles) {
-      const envFileList = envFiles
-        .split(',')
-        .map((f) => f.trim())
-        .filter(Boolean);
-      for (const envFile of envFileList) {
-        const envFilePath = path.join(workingDirectory, envFile);
-        if (fs.existsSync(envFilePath)) {
-          core.info(`Loading environment variables from ${envFilePath}`);
-          // Use override: true to allow later files to override earlier ones
-          const result = dotenv.config({
-            path: envFilePath,
-            override: true,
-            quiet: true,
-          });
-          if (result.error) {
-            throw new PromptfooActionError(
-              `Failed to load ${envFilePath}: ${result.error.message}`,
-              ErrorCodes.ENV_FILE_LOAD_ERROR,
-              `Check that the file exists and has valid .env format`,
-            );
-          } else {
-            core.info(`Successfully loaded ${envFilePath}`);
-          }
-        } else {
+    // Validate the full set before applying any repository values. Assign in
+    // file order to preserve precedence on case-insensitive runners as well.
+    const fileEnvironments = envFiles
+      .split(',')
+      .map((file) => file.trim())
+      .filter(Boolean)
+      .map((file) => {
+        const filePath = path.join(workingDirectory, file);
+        if (!fs.existsSync(filePath)) {
           throw new PromptfooActionError(
-            `Environment file ${envFilePath} not found`,
+            `Environment file ${filePath} not found`,
             ErrorCodes.ENV_FILE_NOT_FOUND,
             `Make sure the file path is correct relative to ${workingDirectory}`,
           );
         }
-      }
-    }
+        core.info(`Loading environment variables from ${filePath}`);
+        return readEnvironmentFile(filePath);
+      });
+    Object.assign(process.env, ...fileEnvironments);
 
     const providerInputs = {
       OPENAI_API_KEY: openaiApiKey,
@@ -655,10 +640,24 @@ export async function run(): Promise<void> {
     // Promptfoo exits non-zero when any test fails — we want to post PR comments
     // and evaluate thresholds before deciding whether to fail the action.
     // See: https://github.com/promptfoo/promptfoo-action/issues/786
+    // Keep npm's project configuration and executable search in the action
+    // directory. The launcher sets the evaluation cwd after npm has resolved
+    // the requested package.
+    const actionDirectory = path.resolve(__dirname, '..');
     const exitCode = await exec.exec(
       'npx',
-      [`promptfoo@${version}`, ...promptfooArgs],
-      { env, cwd: workingDirectory, ignoreReturnCode: true },
+      [
+        '--prefix',
+        actionDirectory,
+        '--package',
+        `promptfoo@${version}`,
+        '--',
+        'node',
+        path.join(actionDirectory, 'run-promptfoo.cjs'),
+        workingDirectory,
+        ...promptfooArgs,
+      ],
+      { env, cwd: actionDirectory, ignoreReturnCode: true },
     );
 
     // Promptfoo uses specific exit codes:
