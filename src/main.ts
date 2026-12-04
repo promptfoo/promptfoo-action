@@ -530,6 +530,20 @@ export async function run(): Promise<void> {
       const realWorkspace = fs.realpathSync(workspaceRoot);
       for (const file of promptFiles) {
         const absolute = path.resolve(workingDirectory, file);
+        const relative = toRepositoryPath(
+          path.relative(workingDirectory, absolute),
+        );
+        if (
+          /[\r\n]/.test(file) ||
+          /\.(?:[cm]?[jt]s|py|go|rb):/i.test(relative) ||
+          glob.hasMagic(absolute, { windowsPathsNoEscape: true })
+        ) {
+          throw new PromptfooActionError(
+            'A matched prompt filename can be interpreted as Promptfoo path syntax',
+            ErrorCodes.INVALID_CONFIGURATION,
+            'Use prompt filenames without line breaks, function selectors, or glob syntax.',
+          );
+        }
         if (
           isOutside(workspaceRoot, absolute) ||
           isOutside(realWorkspace, fs.realpathSync(absolute))
@@ -589,7 +603,11 @@ export async function run(): Promise<void> {
     );
     let promptfooArgs = ['eval', '-c', configPath, '-o', outputFile];
     if (promptFiles.length > 0) {
-      promptfooArgs = promptfooArgs.concat(['--prompts', ...promptFiles]);
+      // Keep filenames that resemble flags or prompt schemes as file paths.
+      const promptArgs = promptFiles.map((file) =>
+        file.replace(/^(?=-|exec:|file:\/\/)/, './'),
+      );
+      promptfooArgs = promptfooArgs.concat(['--prompts', ...promptArgs]);
     }
     // Check if sharing is enabled and validate authentication upfront
     if (noShare) {

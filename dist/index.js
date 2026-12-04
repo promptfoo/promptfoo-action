@@ -37996,6 +37996,16 @@ async function run() {
       const realWorkspace = fs8.realpathSync(workspaceRoot);
       for (const file of promptFiles) {
         const absolute = path6.resolve(workingDirectory, file);
+        const relative4 = toRepositoryPath(
+          path6.relative(workingDirectory, absolute)
+        );
+        if (/[\r\n]/.test(file) || /\.(?:[cm]?[jt]s|py|go|rb):/i.test(relative4) || je(absolute, { windowsPathsNoEscape: true })) {
+          throw new PromptfooActionError(
+            "A matched prompt filename can be interpreted as Promptfoo path syntax",
+            ErrorCodes.INVALID_CONFIGURATION,
+            "Use prompt filenames without line breaks, function selectors, or glob syntax."
+          );
+        }
         if (isOutside(workspaceRoot, absolute) || isOutside(realWorkspace, fs8.realpathSync(absolute))) {
           throw new PromptfooActionError(
             "Prompt files must stay within the repository workspace",
@@ -38035,7 +38045,10 @@ async function run() {
     );
     let promptfooArgs = ["eval", "-c", configPath, "-o", outputFile];
     if (promptFiles.length > 0) {
-      promptfooArgs = promptfooArgs.concat(["--prompts", ...promptFiles]);
+      const promptArgs = promptFiles.map(
+        (file) => file.replace(/^(?=-|exec:|file:\/\/)/, "./")
+      );
+      promptfooArgs = promptfooArgs.concat(["--prompts", ...promptArgs]);
     }
     if (noShare) {
       promptfooArgs.push("--no-share");

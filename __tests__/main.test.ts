@@ -103,7 +103,8 @@ vi.mock('fs', async () => {
     },
   };
 });
-vi.mock('glob', () => ({
+vi.mock('glob', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('glob')>()),
   sync: vi.fn(),
 }));
 vi.mock('dotenv');
@@ -1037,6 +1038,30 @@ describe('GitHub Action Main', () => {
         );
       },
     );
+
+    test.each(['prompt[12].txt', 'script.js:entry', 'prompt\nfile.txt'])(
+      'rejects a matched name that Promptfoo would reinterpret as syntax: %j',
+      async (file) => {
+        mockGlob.sync.mockReturnValue([file]);
+
+        await run();
+
+        expect(mockExec.exec).not.toHaveBeenCalled();
+        expect(mockCore.setFailed).toHaveBeenCalledWith(
+          expect.stringContaining('interpreted as Promptfoo path syntax'),
+        );
+      },
+    );
+
+    test('passes flag-like and scheme-like filenames as paths', async () => {
+      mockGlob.sync.mockReturnValue(['--share.txt', 'exec:prompt.txt']);
+
+      await run();
+
+      expect(mockExec.exec.mock.calls[0][1]).toEqual(
+        expect.arrayContaining(['./--share.txt', './exec:prompt.txt']),
+      );
+    });
 
     test('summarizes long prompt lists in evaluation comments', async () => {
       mockGlob.sync.mockReturnValue(
