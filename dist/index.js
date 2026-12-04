@@ -40227,24 +40227,40 @@ function hasRemovedPrompt(removedPaths, patterns, workspaceRoot, workingDirector
   });
   const matchers = [];
   const traversalVariants = /* @__PURE__ */ new Set();
+  const maxVariants = 256;
+  let matchingCapped = false;
   for (const pattern of patterns) {
-    const source = path7.isAbsolute(pattern) ? pattern : `${workingPrefix}/${pattern}`;
-    const matcher = new Minimatch(source, options);
-    matchers.push(matcher);
-    for (const parts of matcher.globParts) {
-      const variant = parts.join("/");
-      if (variant.includes("**/..")) {
-        traversalVariants.add(variant);
+    const expandRoots = pattern.split("/", 1)[0].includes("{") && new Minimatch(pattern, options).globParts.some(
+      (parts) => path7.isAbsolute(parts.join("/"))
+    );
+    const alternatives = braceExpand(pattern, {
+      nobrace: !expandRoots,
+      braceExpandMax: maxVariants + 1
+    });
+    if (alternatives.length > maxVariants) {
+      matchingCapped = true;
+      break;
+    }
+    for (const alternative of alternatives) {
+      const source = path7.isAbsolute(alternative) ? alternative : `${workingPrefix}/${alternative}`;
+      const matcher = new Minimatch(source, {
+        ...options,
+        nobrace: expandRoots
+      });
+      matchers.push(matcher);
+      for (const parts of matcher.globParts) {
+        const variant = parts.join("/");
+        if (variant.includes("**/..")) {
+          traversalVariants.add(variant);
+        }
       }
     }
   }
   const globstarParent = /(^|\/)\*\*\/\.\.(?=\/|$)/;
-  const maxTraversalVariants = 256;
   let processedVariants = 0;
-  let traversalCapped = false;
   for (const variant of traversalVariants) {
-    if (++processedVariants > maxTraversalVariants) {
-      traversalCapped = true;
+    if (++processedVariants > maxVariants) {
+      matchingCapped = true;
       break;
     }
     if (globstarParent.test(variant)) {
@@ -40260,7 +40276,7 @@ function hasRemovedPrompt(removedPaths, patterns, workspaceRoot, workingDirector
     if (toRepositoryPath(repositoryFile) === configRepositoryPath || repositoryFile === ".." || repositoryFile.startsWith(`..${path7.sep}`) || path7.isAbsolute(repositoryFile)) {
       continue;
     }
-    if (traversalCapped || matchers.some((matcher) => matcher.match(toRepositoryPath(absoluteFile)))) {
+    if (matchingCapped || matchers.some((matcher) => matcher.match(toRepositoryPath(absoluteFile)))) {
       return true;
     }
   }

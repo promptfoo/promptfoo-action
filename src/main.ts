@@ -4,7 +4,7 @@ import * as github from '@actions/github';
 import * as dotenv from 'dotenv';
 import * as fs from 'fs';
 import * as glob from 'glob';
-import { Minimatch } from 'minimatch';
+import { braceExpand, Minimatch } from 'minimatch';
 import * as path from 'path';
 import type { EvaluateResult, OutputFile } from 'promptfoo';
 import { simpleGit } from 'simple-git';
@@ -60,16 +60,38 @@ function hasRemovedPrompt(
   });
   const matchers: Minimatch[] = [];
   const traversalVariants = new Set<string>();
+  const maxVariants = 256;
+  let matchingCapped = false;
   for (const pattern of patterns) {
-    const source = path.isAbsolute(pattern)
-      ? pattern
-      : `${workingPrefix}/${pattern}`;
-    const matcher = new Minimatch(source, options);
-    matchers.push(matcher);
-    for (const parts of matcher.globParts) {
-      const variant = parts.join('/');
-      if (variant.includes('**/..')) {
-        traversalVariants.add(variant);
+    // A brace in the first component can introduce an absolute alternative.
+    // Anchor each such alternative separately, without expanding braces twice.
+    const expandRoots =
+      pattern.split('/', 1)[0].includes('{') &&
+      new Minimatch(pattern, options).globParts.some((parts) =>
+        path.isAbsolute(parts.join('/')),
+      );
+    const alternatives = braceExpand(pattern, {
+      nobrace: !expandRoots,
+      braceExpandMax: maxVariants + 1,
+    });
+    if (alternatives.length > maxVariants) {
+      matchingCapped = true;
+      break;
+    }
+    for (const alternative of alternatives) {
+      const source = path.isAbsolute(alternative)
+        ? alternative
+        : `${workingPrefix}/${alternative}`;
+      const matcher = new Minimatch(source, {
+        ...options,
+        nobrace: expandRoots,
+      });
+      matchers.push(matcher);
+      for (const parts of matcher.globParts) {
+        const variant = parts.join('/');
+        if (variant.includes('**/..')) {
+          traversalVariants.add(variant);
+        }
       }
     }
   }
@@ -77,12 +99,10 @@ function hasRemovedPrompt(
   // A globstar followed by ".." can consume a directory and then go back,
   // or consume nothing and step above its starting directory.
   const globstarParent = /(^|\/)\*\*\/\.\.(?=\/|$)/;
-  const maxTraversalVariants = 256;
   let processedVariants = 0;
-  let traversalCapped = false;
   for (const variant of traversalVariants) {
-    if (++processedVariants > maxTraversalVariants) {
-      traversalCapped = true;
+    if (++processedVariants > maxVariants) {
+      matchingCapped = true;
       break;
     }
     if (globstarParent.test(variant)) {
@@ -106,7 +126,7 @@ function hasRemovedPrompt(
     }
 
     if (
-      traversalCapped ||
+      matchingCapped ||
       matchers.some((matcher) => matcher.match(toRepositoryPath(absoluteFile)))
     ) {
       return true;

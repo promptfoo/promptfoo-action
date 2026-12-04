@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import * as core from '@actions/core';
 import * as exec from '@actions/exec';
@@ -443,6 +444,61 @@ describe('GitHub Action Main', () => {
       expect(mockExec.exec).toHaveBeenCalled();
     });
 
+    test.each(['shared', 'evals/local'])(
+      'should detect a deletion under %s in a mixed-root brace glob',
+      async (removedDirectory) => {
+        const realGlob = await vi.importActual<typeof import('glob')>('glob');
+        const root = actualFs.mkdtempSync(
+          path.join(tmpdir(), 'mixed-prompt-glob-'),
+        );
+        const workingDirectory = path.join(root, 'evals');
+        const absoluteAlternative = path
+          .join(root, 'shared')
+          .split(path.sep)
+          .join('/');
+        const pattern = `{${realGlob.escape(absoluteAlternative)},local}/*.txt`;
+        const deleted = `${removedDirectory}/removed.txt`;
+
+        try {
+          for (const directory of ['shared', 'evals/local']) {
+            actualFs.mkdirSync(path.join(root, directory), { recursive: true });
+            actualFs.writeFileSync(
+              path.join(root, directory, 'remaining.txt'),
+              'prompt',
+            );
+          }
+          actualFs.writeFileSync(path.join(root, deleted), 'prompt');
+          const matchesBefore = realGlob.sync(pattern, {
+            cwd: workingDirectory,
+          });
+          expect(
+            matchesBefore.map((file) => path.resolve(workingDirectory, file)),
+          ).toContain(path.resolve(root, deleted));
+          actualFs.unlinkSync(path.join(root, deleted));
+
+          vi.spyOn(process, 'cwd').mockReturnValue(root);
+          withInputs({ 'working-directory': 'evals', prompts: pattern });
+          mockOctokit.paginate.mockResolvedValue([
+            { filename: deleted, status: 'removed' },
+          ]);
+          mockGlob.sync.mockImplementationOnce(realGlob.sync);
+          await run();
+
+          expect(mockExec.exec).toHaveBeenCalledWith(
+            'npx',
+            expect.arrayContaining([
+              '--prompts',
+              '../shared/remaining.txt',
+              'local/remaining.txt',
+            ]),
+            expect.any(Object),
+          );
+        } finally {
+          actualFs.rmSync(root, { recursive: true, force: true });
+        }
+      },
+    );
+
     test('should deduplicate remaining prompts across overlapping globs', async () => {
       withInputs({ prompts: 'prompts/*.txt\nprompts/**' });
       mockOctokit.paginate.mockResolvedValue([
@@ -584,20 +640,23 @@ describe('GitHub Action Main', () => {
       );
     });
 
-    test('should preserve brace alternatives in deleted-prompt globs', async () => {
-      withInputs({ prompts: 'prompts/{a/../b,c}/*.txt' });
-      mockOctokit.paginate.mockResolvedValue([
-        { filename: 'prompts/c/removed.txt', status: 'removed' },
-      ]);
-      mockGlob.sync.mockReturnValue(['prompts/c/remaining.txt']);
+    test.each(['prompts/{a/../b,c}/*.txt', '{prompts/a/../b,prompts/c}/*.txt'])(
+      'should preserve relative brace alternatives in %s',
+      async (prompts) => {
+        withInputs({ prompts });
+        mockOctokit.paginate.mockResolvedValue([
+          { filename: 'prompts/c/removed.txt', status: 'removed' },
+        ]);
+        mockGlob.sync.mockReturnValue(['prompts/c/remaining.txt']);
 
-      await run();
+        await run();
 
-      expect(mockCore.warning).toHaveBeenCalledWith(
-        expect.stringContaining('monitored prompt was removed or moved'),
-      );
-      expect(mockExec.exec).toHaveBeenCalled();
-    });
+        expect(mockCore.warning).toHaveBeenCalledWith(
+          expect.stringContaining('monitored prompt was removed or moved'),
+        );
+        expect(mockExec.exec).toHaveBeenCalled();
+      },
+    );
 
     test('should preserve escaped glob metacharacters in deleted prompt paths', async () => {
       withInputs({ prompts: 'prompts/\\[draft\\]/*.txt' });
@@ -695,26 +754,32 @@ describe('GitHub Action Main', () => {
       expect(mockExec.exec).not.toHaveBeenCalled();
     });
 
-    test('should evaluate all prompts when traversal matching exceeds its budget', async () => {
-      withInputs({
-        prompts: Array.from(
-          { length: 257 },
-          (_, index) => `prompts/${index}/**/../*.txt`,
-        ).join('\n'),
-      });
-      mockOctokit.paginate.mockResolvedValue([
-        { filename: 'prompts/0/old.txt', status: 'removed' },
-      ]);
-      mockGlob.sync.mockReturnValue(['prompts/0/remaining.txt']);
+    test.each(['globstar traversal', 'mixed-root braces'])(
+      'should evaluate all prompts when matching %s exceeds its budget',
+      async (kind) => {
+        const absolute = path.resolve('prompts').split(path.sep).join('/');
+        const prompts =
+          kind === 'globstar traversal'
+            ? Array.from(
+                { length: 257 },
+                (_, index) => `prompts/${index}/**/../*.txt`,
+              ).join('\n')
+            : `{${absolute},local}/{0..256}/*.txt`;
+        withInputs({ prompts });
+        mockOctokit.paginate.mockResolvedValue([
+          { filename: 'prompts/0/old.txt', status: 'removed' },
+        ]);
+        mockGlob.sync.mockReturnValue(['prompts/0/remaining.txt']);
 
-      await run();
+        await run();
 
-      expect(mockExec.exec).toHaveBeenCalledWith(
-        'npx',
-        expect.arrayContaining(['--prompts', 'prompts/0/remaining.txt']),
-        expect.any(Object),
-      );
-    });
+        expect(mockExec.exec).toHaveBeenCalledWith(
+          'npx',
+          expect.arrayContaining(['--prompts', 'prompts/0/remaining.txt']),
+          expect.any(Object),
+        );
+      },
+    );
 
     test('should exclude the config from a full scan of overlapping globs', async () => {
       withInputs({ prompts: '**/*' });
