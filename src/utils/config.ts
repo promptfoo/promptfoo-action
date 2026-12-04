@@ -6,7 +6,8 @@ import * as path from 'path';
 import { isDirectory } from './fs';
 
 export interface PromptfooConfig {
-  extensions?: string[] | null;
+  basePath?: unknown;
+  extensions?: unknown;
   providers?: Array<string | { id?: string; [key: string]: unknown }>;
   prompts?: Array<string | { file?: string; [key: string]: unknown }>;
   tests?: Array<{
@@ -59,6 +60,7 @@ export function extractFileDependencies(configPath: string): string[] {
     const resolveConfigDependency = (
       filePath: string,
       source: string,
+      extensionBase?: string,
     ): string | undefined => {
       try {
         if (!filePath) {
@@ -68,8 +70,14 @@ export function extractFileDependencies(configPath: string): string[] {
           throw new Error(`${source} contains an invalid null byte`);
         }
 
-        const absolutePath = path.resolve(path.join(configDir, filePath));
-        if (!isPathInside(dependencyRoot, absolutePath)) {
+        const absolutePath =
+          extensionBase === undefined
+            ? path.resolve(path.join(configDir, filePath))
+            : path.resolve(extensionBase, filePath);
+        if (
+          !isPathInside(dependencyRoot, absolutePath) &&
+          !(extensionBase !== undefined && isPathInside(cwd, absolutePath))
+        ) {
           throw new Error(
             `${source} must stay within the repository workspace`,
           );
@@ -98,7 +106,7 @@ export function extractFileDependencies(configPath: string): string[] {
       }
 
       // Check if the path contains glob patterns
-      if (glob.hasMagic(filePath)) {
+      if (glob.hasMagic(filePath, { magicalBraces: true })) {
         // It's a glob pattern, expand it
         const matches = glob.sync(absolutePath, { nodir: true });
         for (const match of matches) {
@@ -117,7 +125,7 @@ export function extractFileDependencies(configPath: string): string[] {
         const pathParts = filePath.split('/');
         let basePath = '';
         for (const part of pathParts) {
-          if (glob.hasMagic(part)) {
+          if (glob.hasMagic(part, { magicalBraces: true })) {
             break;
           }
           basePath = basePath ? path.join(basePath, part) : part;
@@ -233,27 +241,32 @@ export function extractFileDependencies(configPath: string): string[] {
       }
     }
 
-    // Process extension hook files
-    for (const extension of config.extensions ?? []) {
-      if (typeof extension !== 'string' || !extension.startsWith('file://')) {
-        continue;
-      }
+    // Promptfoo resolves extension files from basePath, or the config directory.
+    if (Array.isArray(config.extensions)) {
+      const extensionBase =
+        typeof config.basePath === 'string'
+          ? path.resolve(configDir, config.basePath)
+          : configDir;
+      for (const extension of config.extensions) {
+        if (typeof extension !== 'string' || !extension.startsWith('file://')) {
+          continue;
+        }
 
-      const filePath = extension.slice('file://'.length);
-      const normalizedPath =
-        process.platform === 'win32'
-          ? filePath.replace(/^\/([A-Za-z]:[\\/])/, '$1')
-          : filePath;
-      const extensionFile = normalizedPath.replace(/:[^:/\\]+$/, '');
-      const localExtensionFile = path.isAbsolute(extensionFile)
-        ? path.relative(configDir, extensionFile)
-        : extensionFile;
-      const extensionPath = resolveConfigDependency(
-        localExtensionFile,
-        'extension hook dependency',
-      );
-      if (extensionPath) {
-        dependencies.add(extensionPath);
+        const filePath = extension.slice('file://'.length);
+        const normalizedPath =
+          process.platform === 'win32'
+            ? filePath.replace(/^\/([A-Za-z]:[\\/])/, '$1')
+            : filePath;
+        // Match the transform loader's final colon, excluding a drive letter.
+        const selector = normalizedPath.lastIndexOf(':');
+        const extensionPath = resolveConfigDependency(
+          selector > 1 ? normalizedPath.slice(0, selector) : normalizedPath,
+          'extension hook dependency',
+          extensionBase,
+        );
+        if (extensionPath) {
+          dependencies.add(extensionPath);
+        }
       }
     }
 

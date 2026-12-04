@@ -53,7 +53,7 @@ The action can be configured using the following inputs:
 | `no-cache` | Pass `--no-cache` so Promptfoo does not read or write cached evaluation results. Defaults to `false`. | No |
 | `disable-comment` | Disable posting comments to the PR. Defaults to `false`. Non-PR workflow summaries are unaffected. | No |
 | `workflow-files` | Newline-separated changed-file list for `workflow_dispatch`. Takes precedence over workflow-level `files`. | No |
-| `workflow-base` | Base branch, tag, full commit SHA, or supported `HEAD` revision for `workflow_dispatch`. Takes precedence over workflow-level `base`; defaults to `HEAD~1`. | No |
+| `workflow-base` | For `workflow_dispatch`, compare this revision with `HEAD`. Use a branch, tag, full commit SHA, or a revision such as `HEAD^` (first parent), `HEAD^2` (second parent of a merge), or `HEAD~3` (three first-parent commits back). Overrides the workflow-level `base` and defaults to `HEAD~1`. | No |
 | `repeat` | Number of times Promptfoo runs each test. Must be at least `2`; omit it to run once. | No |
 | `repeat-min-pass` | Minimum passes required for each repeated test. Requires `repeat` and cannot exceed it. | No |
 | `force-run` | Evaluate even when change detection finds no relevant files. Defaults to `false`. | No |
@@ -139,6 +139,12 @@ jobs:
           cache-path: '.promptfoo-cache'
 ```
 
+The action reads changed files in pages of 100. GitHub returns at most 3,000
+files per pull request. When the list reaches that limit, the action warns and
+evaluates all files matching `prompts` so changes beyond the limit are covered.
+This can increase model usage. If no files match, or if `use-config-prompts` is
+enabled, the evaluation uses the prompts in `config`.
+
 ### Manual Trigger (workflow_dispatch)
 
 You can also trigger evaluations manually using workflow_dispatch:
@@ -182,7 +188,9 @@ When triggered manually:
 - If `files` is provided, those paths are treated as the changed-file set.
 - Only changed files that also match `prompts` are passed through
   `--prompts`.
-- If `base` is provided, the action compares that ref with `HEAD`.
+- If `base` is provided, the action compares that ref with `HEAD`. Git-based
+  comparisons preserve each filename, including accented characters, tabs,
+  and line breaks. The manual `files` input accepts one path per line.
 - If neither input is provided, the action compares `HEAD~1` with `HEAD`.
 - Results will be displayed in the workflow summary instead of a PR comment
 
@@ -274,13 +282,14 @@ jobs:
           env-files: '.env,.env.test.local' # Load multiple .env files
 ```
 
-This is particularly useful for Next.js applications or other frameworks that use `.env` files for configuration. The environment variables from these files will be available to promptfoo during evaluation.
+Files are loaded in the order listed. A later file overrides earlier files and existing workflow environment variables. Explicit provider inputs still take precedence when the action runs Promptfoo. The action masks supported provider credentials loaded from these files in workflow logs. Quoted values can span multiple lines, including when the runner sets `DOTENV_FAST=true`.
 
 ## Custom Provider Detection
 
 When `prompts` is configured, the action also checks file dependencies referenced
 by the Promptfoo config before deciding to skip an evaluation. This includes
-custom providers, prompt files, test variables, and assertion files.
+custom providers, prompt files, test variables, assertion files, and local
+extension hook files declared in `extensions`.
 
 If the workflow uses an `on.<event>.paths` filter, include these dependency
 paths there too; GitHub must start the workflow before the action can inspect
@@ -293,6 +302,8 @@ changed files.
    providers:
      - file://custom_provider.py
      - id: file://providers/my_provider.js
+   extensions:
+     - file://hooks/policy.js:beforeAll
    ```
 
 2. **Wildcard patterns:**
@@ -300,6 +311,7 @@ changed files.
    providers:
      - file://providers/*.py          # All Python files in providers/
      - file://lib/**/*.js            # All JS files recursively in lib/
+     - file://providers/{alpha,beta}/entry.js  # Either named provider entry point
    ```
 
 ### How It Works
@@ -559,8 +571,9 @@ To reduce console output in CI, set `no-table: true` and `no-progress-bar: true`
 The action creates a uniquely named JSON result file for internal processing and
 deletes it after parsing. It does not leave `output.json` in the workspace.
 
-The PR comment or workflow summary contains aggregate results and a viewer link
-when sharing succeeds. Workflows that require a persistent raw result file
+The PR comment and workflow summary report successful tests, assertion failures,
+and execution errors separately. Older CLI versions that omit the error count
+show zero errors. When sharing succeeds, the summary also includes a viewer link. Workflows that require a persistent raw result file
 should run the Promptfoo CLI directly with `--output <path>` and upload that
 file separately.
 
@@ -569,3 +582,26 @@ file separately.
 To report a suspected vulnerability, follow the private disclosure process in
 [`SECURITY.md`](SECURITY.md). Do not open a public issue, discussion, or pull
 request for security reports.
+
+## Reviewing an action release
+
+On the release PR, review the preview of the proposed `CHANGELOG.md` section.
+Follow its compare link to check what changed since the previous action tag.
+The preview flags features, fixes, performance changes, breaking changes, and
+security updates without an explicit reference. A maintainer can group related
+changes and explain migration steps with examples.
+
+To correct a squash-merged change, add a [Release Please commit
+override](https://github.com/googleapis/release-please#how-can-i-fix-release-notes)
+to the original PR description and run the `release-please` workflow on
+`main`. For example:
+
+```text
+BEGIN_COMMIT_OVERRIDE
+fix: recognize filenames containing newlines when comparing Git revisions
+END_COMMIT_OVERRIDE
+```
+
+This wording survives release PR refreshes. GitHub publishes the tagged
+changelog section. A status comment on the merged PR links to that release
+and its workflow after the exact, major, and minor tags have been verified.

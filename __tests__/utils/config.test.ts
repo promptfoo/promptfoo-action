@@ -193,8 +193,33 @@ extensions:
     );
 
     expect(
-      extractFileDependencies('/test/working/evals/promptfooconfig.yaml'),
+      extractFileDependencies('/test/config/promptfooconfig.yaml'),
     ).toEqual(['hooks/policy.js']);
+  });
+
+  it('should resolve extension files relative to the configured basePath', () => {
+    mockFs.readFileSync.mockReturnValue(`
+basePath: ..
+extensions:
+  - 'file://hooks/legacy.cjs:'
+  - file://hooks/team:blue/check.mjs:afterAll
+`);
+
+    expect(
+      extractFileDependencies('/test/working/evals/promptfooconfig.yaml'),
+    ).toEqual(['hooks/legacy.cjs', 'hooks/team:blue/check.mjs']);
+  });
+
+  it('should keep other dependencies when extensions is not an array', () => {
+    mockFs.readFileSync.mockReturnValue(`
+providers:
+  - file://providers/local.js
+extensions: { hook: file://hooks/invalid.js }
+`);
+
+    expect(
+      extractFileDependencies('/test/working/promptfooconfig.yaml'),
+    ).toEqual(['providers/local.js']);
   });
 
   it('should keep the Windows drive when stripping an optional extension selector', () => {
@@ -234,6 +259,7 @@ extensions:
     mockFs.readFileSync.mockReturnValue(`
 extensions:
   - file://../secrets/hook.js:beforeAll
+  - file:///secrets/hook.js:beforeAll
 `);
 
     const deps = extractFileDependencies('/test/config/promptfooconfig.yaml');
