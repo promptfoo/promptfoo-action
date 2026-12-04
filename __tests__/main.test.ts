@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import * as core from '@actions/core';
 import * as exec from '@actions/exec';
@@ -46,7 +47,7 @@ const { mockGitInterface } = vi.hoisted(() => ({
     }),
     revparse: vi.fn(() => Promise.resolve('mock-commit-hash\n')),
     diff: vi.fn(() =>
-      Promise.resolve('prompts/prompt1.txt\0promptfooconfig.yaml\0'),
+      Promise.resolve('M\0prompts/prompt1.txt\0M\0promptfooconfig.yaml\0'),
     ),
   },
 }));
@@ -102,7 +103,8 @@ vi.mock('fs', async () => {
     },
   };
 });
-vi.mock('glob', () => ({
+vi.mock('glob', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('glob')>()),
   sync: vi.fn(),
 }));
 vi.mock('dotenv');
@@ -163,7 +165,7 @@ function setupCommonMocks(): MockOctokit {
   mockGitInterface.diff.mockClear();
   mockGitInterface.revparse.mockResolvedValue('mock-commit-hash\n');
   mockGitInterface.diff.mockResolvedValue(
-    'prompts/prompt1.txt\0promptfooconfig.yaml\0',
+    'M\0prompts/prompt1.txt\0M\0promptfooconfig.yaml\0',
   );
   mockCache.cleanupOldCache.mockResolvedValue(0);
   mockCache.createCacheManifest.mockResolvedValue();
@@ -302,7 +304,7 @@ describe('GitHub Action Main', () => {
         owner: 'test-owner',
         repo: 'test-repo',
         issue_number: 123,
-        body: expect.stringContaining('LLM prompt was modified'),
+        body: expect.stringContaining('LLM prompts were evaluated'),
       });
     });
 
@@ -394,6 +396,598 @@ describe('GitHub Action Main', () => {
           'prompts/prompt2.txt',
         ]),
       );
+    });
+
+    test('should process all remaining prompts when a monitored prompt is deleted', async () => {
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'prompts/removed.txt', status: 'removed' },
+      ]);
+      mockGlob.sync.mockReturnValue(['prompts/remaining.txt']);
+
+      await run();
+
+      expect(mockCore.warning).toHaveBeenCalledWith(
+        expect.stringContaining('monitored prompt was removed or moved'),
+      );
+      const promptfooCall = mockExec.exec.mock.calls[0];
+      const args = promptfooCall[1] as string[];
+      expect(args).toEqual(
+        expect.arrayContaining(['--prompts', 'prompts/remaining.txt']),
+      );
+      expect(mockOctokit.rest.issues.createComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          body: expect.stringContaining(
+            'LLM prompts were evaluated in these files: prompts/remaining.txt',
+          ),
+        }),
+      );
+    });
+
+    test('should detect removed prompts matched by absolute glob patterns', async () => {
+      const absolutePattern = path.join(process.cwd(), 'prompts', '*.txt');
+      const remainingPrompt = path.join(
+        process.cwd(),
+        'prompts',
+        'remaining.txt',
+      );
+      withInputs({ prompts: absolutePattern });
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'prompts/removed.txt', status: 'removed' },
+      ]);
+      mockGlob.sync.mockReturnValue([remainingPrompt]);
+
+      await run();
+
+      expect(mockCore.warning).toHaveBeenCalledWith(
+        expect.stringContaining('monitored prompt was removed or moved'),
+      );
+      expect(mockExec.exec).toHaveBeenCalled();
+    });
+
+    test.each(['shared', 'evals/local'])(
+      'should detect a deletion under %s in a mixed-root brace glob',
+      async (removedDirectory) => {
+        const realGlob = await vi.importActual<typeof import('glob')>('glob');
+        const root = actualFs.mkdtempSync(
+          path.join(tmpdir(), 'mixed-prompt-glob-'),
+        );
+        const workingDirectory = path.join(root, 'evals');
+        const absoluteAlternative = path
+          .join(root, 'shared')
+          .split(path.sep)
+          .join('/');
+        const pattern = `{${realGlob.escape(absoluteAlternative)},local}/*.txt`;
+        const deleted = `${removedDirectory}/removed.txt`;
+
+        try {
+          for (const directory of ['shared', 'evals/local']) {
+            actualFs.mkdirSync(path.join(root, directory), { recursive: true });
+            actualFs.writeFileSync(
+              path.join(root, directory, 'remaining.txt'),
+              'prompt',
+            );
+          }
+          actualFs.writeFileSync(path.join(root, deleted), 'prompt');
+          const matchesBefore = realGlob.sync(pattern, {
+            cwd: workingDirectory,
+          });
+          expect(
+            matchesBefore.map((file) => path.resolve(workingDirectory, file)),
+          ).toContain(path.resolve(root, deleted));
+          actualFs.unlinkSync(path.join(root, deleted));
+
+          vi.spyOn(process, 'cwd').mockReturnValue(root);
+          withInputs({ 'working-directory': 'evals', prompts: pattern });
+          mockOctokit.paginate.mockResolvedValue([
+            { filename: deleted, status: 'removed' },
+          ]);
+          mockGlob.sync.mockImplementationOnce(realGlob.sync);
+          await run();
+
+          expect(mockExec.exec).toHaveBeenCalledWith(
+            'npx',
+            expect.arrayContaining([
+              '--prompts',
+              '../shared/remaining.txt',
+              'local/remaining.txt',
+            ]),
+            expect.any(Object),
+          );
+        } finally {
+          actualFs.rmSync(root, { recursive: true, force: true });
+        }
+      },
+    );
+
+    test('should deduplicate remaining prompts across overlapping globs', async () => {
+      withInputs({ prompts: 'prompts/*.txt\nprompts/**' });
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'prompts/removed.txt', status: 'removed' },
+      ]);
+      mockGlob.sync.mockReturnValue(['prompts/remaining.txt']);
+
+      await run();
+
+      const args = mockExec.exec.mock.calls[0][1] as string[];
+      expect(
+        args.filter((arg) => arg === 'prompts/remaining.txt'),
+      ).toHaveLength(1);
+    });
+
+    test('should deduplicate absolute and relative matches for the same prompt', async () => {
+      const relative = 'prompts/remaining.txt';
+      withInputs({ prompts: 'prompts/*.txt\nprompts/**' });
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'prompts/removed.txt', status: 'removed' },
+      ]);
+      mockGlob.sync
+        .mockReturnValueOnce([relative])
+        .mockReturnValueOnce([path.resolve(relative)]);
+
+      await run();
+
+      const args = mockExec.exec.mock.calls[0][1] as string[];
+      expect(args.filter((arg) => arg === relative)).toHaveLength(1);
+      expect(args).not.toContain(path.resolve(relative));
+    });
+
+    test.each(['pull_request', 'push', 'workflow_dispatch'])(
+      'should evaluate remaining prompts after a deletion on %s',
+      async (event) => {
+        const removed = 'prompts/café.txt';
+        Object.defineProperty(mockGithub.context, 'eventName', {
+          value: event,
+          configurable: true,
+        });
+        if (event !== 'pull_request') {
+          Object.defineProperty(mockGithub.context, 'payload', {
+            value:
+              event === 'push'
+                ? { before: 'a'.repeat(40), after: 'b'.repeat(40) }
+                : { inputs: {} },
+            configurable: true,
+          });
+          mockGitInterface.diff.mockResolvedValueOnce(`D\0${removed}\0`);
+        }
+        mockOctokit.paginate.mockResolvedValue([
+          { filename: removed, status: 'removed' },
+        ]);
+        mockGlob.sync.mockReturnValue(['prompts/remaining.txt']);
+
+        await run();
+
+        expect(mockExec.exec).toHaveBeenCalledWith(
+          'npx',
+          expect.arrayContaining(['--prompts', 'prompts/remaining.txt']),
+          expect.any(Object),
+        );
+      },
+    );
+
+    test('should detect a missing prompt in a CRLF manual file list', async () => {
+      Object.defineProperty(mockGithub.context, 'eventName', {
+        value: 'workflow_dispatch',
+        configurable: true,
+      });
+      Object.defineProperty(mockGithub.context, 'payload', {
+        value: { inputs: { files: 'prompts/removed.txt\r\ndocs/new.md' } },
+        configurable: true,
+      });
+      mockGlob.sync.mockReturnValue(['prompts/remaining.txt']);
+
+      await run();
+
+      expect(mockCore.warning).toHaveBeenCalledWith(
+        expect.stringContaining('monitored prompt was removed or moved'),
+      );
+      expect(mockGitInterface.diff).not.toHaveBeenCalled();
+    });
+
+    test('should evaluate all prompts when a directory dependency is renamed out of scope', async () => {
+      mockOctokit.paginate.mockResolvedValue([
+        {
+          filename: 'archive/context.json',
+          previous_filename: 'data/context.json',
+          status: 'renamed',
+        },
+        { filename: 'prompts/edited.txt', status: 'modified' },
+      ]);
+      mockConfig.extractFileDependencies.mockReturnValue(['data/']);
+      mockGlob.sync.mockReturnValue([
+        'prompts/edited.txt',
+        'prompts/unchanged.txt',
+      ]);
+
+      await run();
+
+      expect(mockExec.exec).toHaveBeenCalledWith(
+        'npx',
+        expect.arrayContaining([
+          '--prompts',
+          'prompts/edited.txt',
+          'prompts/unchanged.txt',
+        ]),
+        expect.any(Object),
+      );
+    });
+
+    test('should reject a selected prompt with a line break before invoking the CLI', async () => {
+      const filename = 'prompts/bad\nname.txt';
+      mockOctokit.paginate.mockResolvedValue([{ filename }]);
+      mockGlob.sync.mockReturnValue([filename]);
+
+      await run();
+
+      expect(mockCore.setFailed).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'A selected prompt filename contains a line break',
+        ),
+      );
+      expect(mockExec.exec).not.toHaveBeenCalled();
+    });
+
+    test('should pass a leading dash in a prompt filename as a path', async () => {
+      withInputs({ prompts: '*.txt' });
+      mockOctokit.paginate.mockResolvedValue([{ filename: '--help.txt' }]);
+      mockGlob.sync.mockReturnValue(['--help.txt']);
+
+      await run();
+
+      expect(mockExec.exec).toHaveBeenCalledWith(
+        'npx',
+        expect.arrayContaining(['--prompts', './--help.txt']),
+        expect.any(Object),
+      );
+    });
+
+    test.each(['prompts/{a/../b,c}/*.txt', '{prompts/a/../b,prompts/c}/*.txt'])(
+      'should preserve relative brace alternatives in %s',
+      async (prompts) => {
+        withInputs({ prompts });
+        mockOctokit.paginate.mockResolvedValue([
+          { filename: 'prompts/c/removed.txt', status: 'removed' },
+        ]);
+        mockGlob.sync.mockReturnValue(['prompts/c/remaining.txt']);
+
+        await run();
+
+        expect(mockCore.warning).toHaveBeenCalledWith(
+          expect.stringContaining('monitored prompt was removed or moved'),
+        );
+        expect(mockExec.exec).toHaveBeenCalled();
+      },
+    );
+
+    test('should preserve escaped glob metacharacters in deleted prompt paths', async () => {
+      withInputs({ prompts: 'prompts/\\[draft\\]/*.txt' });
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'prompts/[draft]/removed.txt', status: 'removed' },
+      ]);
+      mockGlob.sync.mockReturnValue(['prompts/[draft]/remaining.txt']);
+
+      await run();
+
+      expect(mockCore.warning).toHaveBeenCalledWith(
+        expect.stringContaining('monitored prompt was removed or moved'),
+      );
+      expect(mockExec.exec).toHaveBeenCalled();
+    });
+
+    test.each(['#prompts/*.txt', '!prompts/*.txt'])(
+      'should preserve literal glob prefixes for %s',
+      async (pattern) => {
+        withInputs({ prompts: pattern });
+        const promptDirectory = pattern.split('/')[0];
+        mockOctokit.paginate.mockResolvedValue([
+          { filename: `${promptDirectory}/old.txt`, status: 'removed' },
+        ]);
+        mockGlob.sync.mockReturnValue([`${promptDirectory}/remaining.txt`]);
+
+        await run();
+
+        expect(mockCore.warning).toHaveBeenCalledWith(
+          expect.stringContaining('monitored prompt was removed or moved'),
+        );
+        expect(mockExec.exec).toHaveBeenCalled();
+      },
+    );
+
+    test.each([...new Set([process.platform, 'darwin'])])(
+      'should mirror %s case folding for deleted prompt paths',
+      async (platform) => {
+        const originalPlatform = process.platform;
+        mockOctokit.paginate.mockResolvedValue([
+          { filename: 'PROMPTS/OLD.TXT', status: 'removed' },
+        ]);
+        mockGlob.sync.mockReturnValue(['prompts/remaining.txt']);
+
+        try {
+          Object.defineProperty(process, 'platform', { value: platform });
+          await run();
+        } finally {
+          Object.defineProperty(process, 'platform', {
+            value: originalPlatform,
+          });
+        }
+
+        expect(mockExec.exec).toHaveBeenCalledTimes(
+          ['darwin', 'win32'].includes(platform) ? 1 : 0,
+        );
+      },
+    );
+
+    test.each(['removed', 'renamed'])(
+      'should conservatively evaluate %s prompts for traversal globs',
+      async (status) => {
+        withInputs({ prompts: 'prompts/**/../*.txt' });
+        mockOctokit.paginate.mockResolvedValue([
+          {
+            filename:
+              status === 'removed' ? 'prompts/old.txt' : 'archive/old.txt',
+            previous_filename: 'prompts/old.txt',
+            status,
+          },
+        ]);
+        mockGlob.sync.mockReturnValue(['prompts/remaining.txt']);
+
+        await run();
+
+        expect(mockCore.warning).toHaveBeenCalledWith(
+          expect.stringContaining('monitored prompt was removed or moved'),
+        );
+        expect(mockExec.exec).toHaveBeenCalled();
+      },
+    );
+
+    test('should skip unrelated deletions when prompt globs include traversal', async () => {
+      withInputs({ prompts: 'prompts/**/../*.txt' });
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'docs/unrelated.md', status: 'removed' },
+      ]);
+      mockGlob.sync.mockReturnValue(['prompts/remaining.txt']);
+
+      await run();
+
+      expect(mockCore.info).toHaveBeenCalledWith(
+        'No LLM prompt, config files, or dependencies were modified.',
+      );
+      expect(mockExec.exec).not.toHaveBeenCalled();
+    });
+
+    test.each(['globstar traversal', 'mixed-root braces'])(
+      'should evaluate all prompts when matching %s exceeds its budget',
+      async (kind) => {
+        const absolute = path.resolve('prompts').split(path.sep).join('/');
+        const prompts =
+          kind === 'globstar traversal'
+            ? Array.from(
+                { length: 257 },
+                (_, index) => `prompts/${index}/**/../*.txt`,
+              ).join('\n')
+            : `{${absolute},local}/{0..256}/*.txt`;
+        withInputs({ prompts });
+        mockOctokit.paginate.mockResolvedValue([
+          { filename: 'prompts/0/old.txt', status: 'removed' },
+        ]);
+        mockGlob.sync.mockReturnValue(['prompts/0/remaining.txt']);
+
+        await run();
+
+        expect(mockExec.exec).toHaveBeenCalledWith(
+          'npx',
+          expect.arrayContaining(['--prompts', 'prompts/0/remaining.txt']),
+          expect.any(Object),
+        );
+      },
+    );
+
+    test('should exclude the config from a full scan of overlapping globs', async () => {
+      withInputs({ prompts: '**/*' });
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'promptfooconfig.yaml', status: 'modified' },
+        { filename: 'prompts/edited.txt', status: 'modified' },
+      ]);
+      mockGlob.sync.mockReturnValue([
+        'promptfooconfig.yaml',
+        'prompts/edited.txt',
+        'prompts/unchanged.txt',
+      ]);
+
+      await run();
+
+      const args = mockExec.exec.mock.calls[0][1] as string[];
+      expect(args.filter((arg) => arg === 'promptfooconfig.yaml')).toHaveLength(
+        1,
+      );
+      expect(args).toEqual(
+        expect.arrayContaining([
+          '--prompts',
+          'prompts/edited.txt',
+          'prompts/unchanged.txt',
+        ]),
+      );
+    });
+
+    test('should detect deleted prompts in a sibling working-directory path', async () => {
+      withInputs({
+        'working-directory': 'packages/app',
+        prompts: '../shared/prompts/*.txt',
+      });
+      mockOctokit.paginate.mockResolvedValue([
+        {
+          filename: 'packages/shared/prompts/old.txt',
+          status: 'removed',
+        },
+      ]);
+      mockGlob.sync.mockReturnValue(['../shared/prompts/remaining.txt']);
+
+      await run();
+
+      expect(mockCore.warning).toHaveBeenCalledWith(
+        expect.stringContaining('monitored prompt was removed or moved'),
+      );
+      expect(mockExec.exec).toHaveBeenCalled();
+    });
+
+    test('should ignore deletion metadata that escapes the repository', async () => {
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: '../private/secret.txt', status: 'removed' },
+      ]);
+      mockGlob.sync.mockReturnValue(['prompts/remaining.txt']);
+
+      await run();
+
+      expect(mockExec.exec).not.toHaveBeenCalled();
+    });
+
+    test('should process all remaining prompts when a prompt is renamed out of scope', async () => {
+      mockOctokit.paginate.mockResolvedValue([
+        {
+          filename: 'archive/original.txt',
+          previous_filename: 'prompts/original.txt',
+          status: 'renamed',
+        },
+      ]);
+      mockGlob.sync.mockReturnValue(['prompts/remaining.txt']);
+
+      await run();
+
+      expect(mockCore.warning).toHaveBeenCalledWith(
+        expect.stringContaining('monitored prompt was removed or moved'),
+      );
+      const promptfooCall = mockExec.exec.mock.calls[0];
+      const args = promptfooCall[1] as string[];
+      expect(args).toEqual(
+        expect.arrayContaining(['--prompts', 'prompts/remaining.txt']),
+      );
+    });
+
+    test('should select the new path when a prompt is renamed within scope', async () => {
+      mockOctokit.paginate.mockResolvedValue([
+        {
+          filename: 'prompts/new.txt',
+          previous_filename: 'prompts/old.txt',
+          status: 'renamed',
+        },
+      ]);
+      mockGlob.sync.mockReturnValue(['prompts/new.txt']);
+
+      await run();
+
+      expect(mockCore.warning).not.toHaveBeenCalledWith(
+        expect.stringContaining('monitored prompt was removed or moved'),
+      );
+      const promptfooCall = mockExec.exec.mock.calls[0];
+      const args = promptfooCall[1] as string[];
+      expect(args).toEqual(
+        expect.arrayContaining(['--prompts', 'prompts/new.txt']),
+      );
+    });
+
+    test('should select the new path when a prompt is renamed into scope', async () => {
+      mockOctokit.paginate.mockResolvedValue([
+        {
+          filename: 'prompts/new.txt',
+          previous_filename: 'archive/old.txt',
+          status: 'renamed',
+        },
+      ]);
+      mockGlob.sync.mockReturnValue(['prompts/new.txt']);
+
+      await run();
+
+      expect(mockCore.warning).not.toHaveBeenCalledWith(
+        expect.stringContaining('monitored prompt was removed or moved'),
+      );
+      expect(mockExec.exec).toHaveBeenCalled();
+    });
+
+    test('should ignore a rename row without a previous filename', async () => {
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'archive/new.txt', status: 'renamed' },
+      ]);
+      mockGlob.sync.mockReturnValue(['prompts/remaining.txt']);
+
+      await run();
+
+      expect(mockCore.info).toHaveBeenCalledWith(
+        'No LLM prompt, config files, or dependencies were modified.',
+      );
+      expect(mockExec.exec).not.toHaveBeenCalled();
+    });
+
+    test('should ignore a deletion outside the configured working directory', async () => {
+      mockCore.getInput.mockImplementation((name: string) => {
+        const inputs = {
+          ...DEFAULT_INPUTS,
+          'working-directory': 'packages/app',
+        };
+        return inputs[name] || '';
+      });
+      mockOctokit.paginate.mockResolvedValue([
+        {
+          filename: 'packages/other/prompts/removed.txt',
+          status: 'removed',
+        },
+      ]);
+      mockGlob.sync.mockReturnValue([]);
+
+      await run();
+
+      expect(mockCore.info).toHaveBeenCalledWith(
+        'No LLM prompt, config files, or dependencies were modified.',
+      );
+      expect(mockExec.exec).not.toHaveBeenCalled();
+    });
+
+    test('should still evaluate config prompts when no current prompt remains', async () => {
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'prompts/removed.txt', status: 'removed' },
+      ]);
+      mockGlob.sync.mockReturnValue([]);
+
+      await run();
+
+      expect(mockCore.warning).toHaveBeenCalledWith(
+        expect.stringContaining('monitored prompt was removed or moved'),
+      );
+      const promptfooCall = mockExec.exec.mock.calls[0];
+      const args = promptfooCall[1] as string[];
+      expect(args).not.toContain('--prompts');
+      expect(mockOctokit.rest.issues.createComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          body: expect.stringContaining('(no prompt files remain)'),
+        }),
+      );
+    });
+
+    test('should skip an unrelated deleted file', async () => {
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'docs/removed.md', status: 'removed' },
+      ]);
+      mockGlob.sync.mockReturnValue(['prompts/remaining.txt']);
+
+      await run();
+
+      expect(mockCore.info).toHaveBeenCalledWith(
+        'No LLM prompt, config files, or dependencies were modified.',
+      );
+      expect(mockExec.exec).not.toHaveBeenCalled();
+    });
+
+    test('should preserve deleted config dependency detection', async () => {
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'data/context.json', status: 'removed' },
+      ]);
+      mockGlob.sync.mockReturnValue([]);
+      mockConfig.extractFileDependencies.mockReturnValue(['data/context.json']);
+
+      await run();
+
+      expect(mockCore.info).toHaveBeenCalledWith(
+        'Detected changes in config file dependencies',
+      );
+      expect(mockExec.exec).toHaveBeenCalled();
     });
 
     test('should handle empty prompts input', async () => {
@@ -660,8 +1254,9 @@ describe('GitHub Action Main', () => {
       >;
       if (diffCalls.length > 0) {
         expect(diffCalls[0][0]).toEqual([
-          '--name-only',
+          '--name-status',
           '-z',
+          '--find-renames',
           'a'.repeat(40),
           'b'.repeat(40),
           '--',
@@ -732,8 +1327,9 @@ describe('GitHub Action Main', () => {
       await run();
 
       expect(mockGitInterface.diff).toHaveBeenCalledWith([
-        '--name-only',
+        '--name-status',
         '-z',
+        '--find-renames',
         'a'.repeat(40),
         'b'.repeat(40),
         '--',
@@ -782,7 +1378,7 @@ describe('GitHub Action Main', () => {
       await run();
 
       expect(mockCore.info).toHaveBeenCalledWith(
-        'Using manually specified files: prompts/file1.txt\nprompts/file2.txt',
+        'Using 2 manually specified files',
       );
       expect(mockGitInterface.diff).not.toHaveBeenCalled();
     });
@@ -877,7 +1473,7 @@ describe('GitHub Action Main', () => {
       await run();
 
       expect(mockCore.info).toHaveBeenCalledWith(
-        'Using manually specified files: action-input-file.txt',
+        'Using 1 manually specified files',
       );
       // Since we're providing files directly, diff shouldn't be called
       expect(mockGitInterface.diff).not.toHaveBeenCalled();
@@ -925,8 +1521,9 @@ describe('GitHub Action Main', () => {
       >;
       if (diffCalls.length > 0) {
         expect(diffCalls[0][0]).toEqual([
-          '--name-only',
+          '--name-status',
           '-z',
+          '--find-renames',
           'feature-branch',
           'HEAD',
           '--',
@@ -1136,7 +1733,7 @@ describe('GitHub Action Main', () => {
         owner: 'test-owner',
         repo: 'test-repo',
         issue_number: 123,
-        body: expect.stringContaining('LLM prompt was modified'),
+        body: expect.stringContaining('LLM prompts were evaluated'),
       });
 
       // Should still fail the action after posting the comment
@@ -1596,8 +2193,9 @@ describe('GitHub Action Main', () => {
       await run();
 
       expect(mockGitInterface.diff).toHaveBeenCalledWith([
-        '--name-only',
+        '--name-status',
         '-z',
+        '--find-renames',
         'feature/JIRA-123_update-deps',
         'HEAD',
         '--',

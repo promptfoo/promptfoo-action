@@ -4,6 +4,7 @@ import * as github from '@actions/github';
 import * as dotenv from 'dotenv';
 import * as fs from 'fs';
 import * as glob from 'glob';
+import { braceExpand, Minimatch } from 'minimatch';
 import * as path from 'path';
 import type { EvaluateResult, OutputFile } from 'promptfoo';
 import { simpleGit } from 'simple-git';
@@ -21,7 +22,7 @@ import {
   PromptfooActionError,
 } from './utils/errors';
 import { isDirectory } from './utils/fs';
-import { changedPathsBetween } from './utils/git';
+import { type ChangedFile, changedFilesBetween } from './utils/git';
 import {
   parseOptionalPercentage,
   parseOptionalPositiveInt,
@@ -37,6 +38,101 @@ const GITHUB_PULL_REQUEST_FILES_LIMIT = 3000;
 
 function toRepositoryPath(filePath: string): string {
   return filePath.split(path.sep).join('/');
+}
+
+function hasRemovedPrompt(
+  removedPaths: Set<string>,
+  patterns: string[],
+  workspaceRoot: string,
+  workingDirectory: string,
+  configRepositoryPath: string,
+): boolean {
+  // Share glob.sync's matcher and pattern optimization. Resolve relative
+  // patterns under a literal working directory before simplifying "..".
+  const options = {
+    nocase: process.platform === 'darwin' || process.platform === 'win32',
+    nocomment: true,
+    nonegate: true,
+    optimizationLevel: 2,
+  };
+  const workingPrefix = glob.escape(toRepositoryPath(workingDirectory), {
+    magicalBraces: true,
+  });
+  const matchers: Minimatch[] = [];
+  const traversalVariants = new Set<string>();
+  const maxVariants = 256;
+  let matchingCapped = false;
+  for (const pattern of patterns) {
+    // A brace in the first component can introduce an absolute alternative.
+    // Anchor each such alternative separately, without expanding braces twice.
+    const expandRoots =
+      pattern.split('/', 1)[0].includes('{') &&
+      new Minimatch(pattern, options).globParts.some((parts) =>
+        path.isAbsolute(parts.join('/')),
+      );
+    const alternatives = braceExpand(pattern, {
+      nobrace: !expandRoots,
+      braceExpandMax: maxVariants + 1,
+    });
+    if (alternatives.length > maxVariants) {
+      matchingCapped = true;
+      break;
+    }
+    for (const alternative of alternatives) {
+      const source = path.isAbsolute(alternative)
+        ? alternative
+        : `${workingPrefix}/${alternative}`;
+      const matcher = new Minimatch(source, {
+        ...options,
+        nobrace: expandRoots,
+      });
+      matchers.push(matcher);
+      for (const parts of matcher.globParts) {
+        const variant = parts.join('/');
+        if (variant.includes('**/..')) {
+          traversalVariants.add(variant);
+        }
+      }
+    }
+  }
+
+  // A globstar followed by ".." can consume a directory and then go back,
+  // or consume nothing and step above its starting directory.
+  const globstarParent = /(^|\/)\*\*\/\.\.(?=\/|$)/;
+  let processedVariants = 0;
+  for (const variant of traversalVariants) {
+    if (++processedVariants > maxVariants) {
+      matchingCapped = true;
+      break;
+    }
+    if (globstarParent.test(variant)) {
+      traversalVariants.add(variant.replace(globstarParent, '$1**'));
+      traversalVariants.add(variant.replace(globstarParent, '$1..'));
+    } else {
+      matchers.push(new Minimatch(variant, { ...options, nobrace: true }));
+    }
+  }
+
+  for (const filename of removedPaths) {
+    const absoluteFile = path.resolve(workspaceRoot, filename);
+    const repositoryFile = path.relative(workspaceRoot, absoluteFile);
+    if (
+      toRepositoryPath(repositoryFile) === configRepositoryPath ||
+      repositoryFile === '..' ||
+      repositoryFile.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(repositoryFile)
+    ) {
+      continue;
+    }
+
+    if (
+      matchingCapped ||
+      matchers.some((matcher) => matcher.match(toRepositoryPath(absoluteFile)))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -189,7 +285,7 @@ export async function run(): Promise<void> {
     });
     const promptsInput = core.getInput('prompts', { required: false });
     const promptFilesGlobs: string[] = promptsInput
-      ? promptsInput.split('\n').filter((line) => line.trim())
+      ? promptsInput.split(/\r?\n/).filter((line) => line.trim())
       : [];
     const configPath: string = core.getInput('config', {
       required: true,
@@ -347,7 +443,8 @@ export async function run(): Promise<void> {
     const octokit = github.getOctokit(githubToken);
 
     const event = github.context.eventName;
-    let changedFiles: string[] = [];
+    let changedFiles: ChangedFile[] = [];
+    let manualFileList = false;
     let isPullRequest = false;
     let pullRequestNumber: number | undefined;
 
@@ -373,7 +470,7 @@ export async function run(): Promise<void> {
           `GitHub only returns the first ${GITHUB_PULL_REQUEST_FILES_LIMIT} files changed in a pull request. Processing all matching prompt files to avoid missing changes.`,
         );
       } else {
-        changedFiles = pullRequestFiles.map((file) => file.filename);
+        changedFiles = pullRequestFiles;
       }
     } else if (event === 'workflow_dispatch') {
       core.info('Running in workflow_dispatch mode');
@@ -390,15 +487,19 @@ export async function run(): Promise<void> {
 
       if (filesInput) {
         // Option 1: Use provided file list
-        changedFiles = filesInput.split('\n').filter(Boolean);
-        core.info(`Using manually specified files: ${filesInput}`);
+        manualFileList = true;
+        changedFiles = filesInput
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((filename: string) => ({ filename }));
+        core.info(`Using ${changedFiles.length} manually specified files`);
       } else {
         // Option 2: Compare against base (default to previous commit)
         validateGitRevision(compareBase);
         try {
-          changedFiles = await changedPathsBetween(git, compareBase, 'HEAD');
+          changedFiles = await changedFilesBetween(git, compareBase, 'HEAD');
           core.info(
-            `Comparing against ${compareBase}, found changed files: ${changedFiles.join('\n')}`,
+            `Comparing against ${compareBase}, found ${changedFiles.length} changed files`,
           );
         } catch (error) {
           // Option 3: If comparison fails, we'll process all matching prompt files
@@ -422,9 +523,9 @@ export async function run(): Promise<void> {
         validateCommitSha(beforeSha, 'before commit');
         validateCommitSha(afterSha, 'after commit');
         try {
-          changedFiles = await changedPathsBetween(git, beforeSha, afterSha);
+          changedFiles = await changedFilesBetween(git, beforeSha, afterSha);
           core.info(
-            `Comparing ${beforeSha}..${afterSha}, found changed files: ${changedFiles.join('\n')}`,
+            `Comparing ${beforeSha}..${afterSha}, found ${changedFiles.length} changed files`,
           );
         } catch (error) {
           core.warning(
@@ -443,82 +544,109 @@ export async function run(): Promise<void> {
       );
     }
 
-    // Resolve glob patterns to file paths
-    const promptFiles: string[] = [];
-
-    for (const globPattern of promptFilesGlobs) {
-      const matches = glob.sync(globPattern, {
+    const currentPrompts = new Map<string, string>();
+    for (const pattern of promptFilesGlobs) {
+      const matches = glob.sync(pattern, {
         cwd: workingDirectory,
         nodir: true,
       });
-
-      if (changedFiles.length > 0) {
-        // Filter to only changed files
-        const changedMatches = matches.filter((file) => {
-          const repositoryFile = toRepositoryPath(
-            path.relative(workspaceRoot, path.resolve(workingDirectory, file)),
+      for (const file of matches) {
+        const absoluteFile = path.resolve(workingDirectory, file);
+        const repositoryFile = toRepositoryPath(
+          path.relative(workspaceRoot, absoluteFile),
+        );
+        if (repositoryFile !== configRepositoryPath) {
+          currentPrompts.set(
+            repositoryFile,
+            toRepositoryPath(path.relative(workingDirectory, absoluteFile)),
           );
-          return (
-            repositoryFile !== configRepositoryPath &&
-            changedFiles.includes(repositoryFile)
-          );
-        });
-        promptFiles.push(...changedMatches);
-      } else {
-        // No changed files info available, include all matches
-        const allMatches = matches.filter((file) => {
-          const repositoryFile = toRepositoryPath(
-            path.relative(workspaceRoot, path.resolve(workingDirectory, file)),
-          );
-          return repositoryFile !== configRepositoryPath;
-        });
-        promptFiles.push(...allMatches);
+        }
       }
     }
 
-    const configChanged =
-      changedFiles.length > 0 && changedFiles.includes(configRepositoryPath);
-
-    // Extract dependencies from config file
-    let dependencyChanged = false;
-    if (changedFiles.length > 0) {
-      const dependencies =
-        extractFileDependencies(configAbsolutePath).map(toRepositoryPath);
-      if (dependencies.length > 0) {
-        core.debug(
-          `Found ${dependencies.length} file dependencies in config: ${dependencies.join(', ')}`,
-        );
-
-        // Check if any changed file matches the dependencies
-        dependencyChanged = dependencies.some((dep) => {
-          // Direct file match
-          if (changedFiles.includes(dep)) {
-            return true;
-          }
-
-          // Check if the dependency is a directory and any changed file is within it
-          if (dep.endsWith('/') || isDirectory(dep)) {
-            const depDir = dep.endsWith('/') ? dep : `${dep}/`;
-            return changedFiles.some((changedFile) =>
-              changedFile.startsWith(depDir),
-            );
-          }
-
-          return false;
-        });
-
-        if (dependencyChanged) {
-          core.info('Detected changes in config file dependencies');
+    const changedPaths = new Set<string>();
+    const removedPaths = new Set<string>();
+    for (const { filename, previous_filename, status } of changedFiles) {
+      changedPaths.add(filename);
+      if (status === 'renamed' && previous_filename) {
+        changedPaths.add(previous_filename);
+        if (!currentPrompts.has(filename)) {
+          removedPaths.add(previous_filename);
         }
       }
+      if (
+        status === 'removed' ||
+        (manualFileList && !currentPrompts.has(filename))
+      ) {
+        removedPaths.add(filename);
+      }
+    }
+
+    const evaluatedAfterPromptRemoval =
+      removedPaths.size > 0 &&
+      hasRemovedPrompt(
+        removedPaths,
+        promptFilesGlobs,
+        workspaceRoot,
+        workingDirectory,
+        configRepositoryPath,
+      );
+    if (evaluatedAfterPromptRemoval) {
+      core.warning(
+        'A monitored prompt was removed or moved outside the configured prompt globs. Processing all remaining matching prompt files.',
+      );
+    }
+
+    const configChanged = changedPaths.has(configRepositoryPath);
+    let dependencyChanged = false;
+    if (
+      changedPaths.size > 0 &&
+      !configChanged &&
+      !evaluatedAfterPromptRemoval
+    ) {
+      const dependencies = extractFileDependencies(configAbsolutePath);
+      const paths = [...changedPaths];
+      dependencyChanged = dependencies.some((dep) => {
+        if (changedPaths.has(dep)) {
+          return true;
+        }
+        if (!dep.endsWith('/') && !isDirectory(dep)) {
+          return false;
+        }
+        const prefix = dep.endsWith('/') ? dep : `${dep}/`;
+        return paths.some((file) => file.startsWith(prefix));
+      });
+
+      if (dependencyChanged) {
+        core.info('Detected changes in config file dependencies');
+      }
+    }
+
+    const evaluateAllPrompts =
+      changedPaths.size === 0 ||
+      evaluatedAfterPromptRemoval ||
+      configChanged ||
+      dependencyChanged;
+    const promptFiles = Array.from(currentPrompts)
+      .filter(([file]) => evaluateAllPrompts || changedPaths.has(file))
+      .map(([, prompt]) => prompt);
+
+    if (
+      promptFiles.some((file) =>
+        ['\r', '\n', '\0'].some((char) => file.includes(char)),
+      )
+    ) {
+      throw new PromptfooActionError(
+        'A selected prompt filename contains a line break or NUL byte',
+        ErrorCodes.INVALID_CONFIGURATION,
+        'Rename the prompt file before running the evaluation',
+      );
     }
 
     if (
       !forceRun &&
       promptFiles.length < 1 &&
-      !configChanged &&
-      !dependencyChanged &&
-      changedFiles.length > 0 &&
+      !evaluateAllPrompts &&
       promptFilesGlobs.length > 0
     ) {
       // We have changed files info but no prompt files were modified
@@ -531,7 +659,7 @@ export async function run(): Promise<void> {
       core.info('Force run enabled - running evaluation regardless of changes');
     }
 
-    if (changedFiles.length === 0) {
+    if (evaluateAllPrompts) {
       core.info(
         `Processing all matching prompt files: ${promptFiles.join(', ')}`,
       );
@@ -572,8 +700,14 @@ export async function run(): Promise<void> {
       `output-${Date.now()}-${globalThis.crypto.randomUUID()}.json`,
     );
     let promptfooArgs = ['eval', '-c', configPath, '-o', outputFile];
-    if (!useConfigPrompts && promptFiles.length > 0) {
-      promptfooArgs = promptfooArgs.concat(['--prompts', ...promptFiles]);
+    const evaluationPrompts = useConfigPrompts ? [] : promptFiles;
+    if (evaluationPrompts.length > 0) {
+      promptfooArgs = promptfooArgs.concat([
+        '--prompts',
+        ...evaluationPrompts.map((file) =>
+          file.startsWith('-') ? `./${file}` : file,
+        ),
+      ]);
     }
     // Check if sharing is enabled and validate authentication upfront
     if (noShare) {
@@ -791,8 +925,11 @@ export async function run(): Promise<void> {
 
     // Comment on PR or output results
     if (isPullRequest && pullRequestNumber && !disableComment) {
-      const modifiedFiles = promptFiles.join(', ');
-      let body = `⚠️ LLM prompt was modified in these files: ${modifiedFiles}
+      const promptDescription =
+        evaluationPrompts.length > 0
+          ? `LLM prompts were evaluated in these files: ${evaluationPrompts.join(', ')}`
+          : `LLM prompts were evaluated from the config${evaluatedAfterPromptRemoval && promptFiles.length === 0 ? ' (no prompt files remain)' : ''}.`;
+      let body = `⚠️ ${promptDescription}
 
 | Success | Failure | Error |
 |---------|---------|-------|
@@ -828,9 +965,9 @@ export async function run(): Promise<void> {
           ['Error', errors.toString()],
         ]);
 
-      if (promptFiles.length > 0) {
+      if (evaluationPrompts.length > 0) {
         summary.addHeading('Evaluated Files', 3);
-        summary.addList(promptFiles);
+        summary.addList(evaluationPrompts);
       }
 
       if (repeatCheckResult) {
