@@ -42,6 +42,13 @@ test('compares push revisions and a configured base against HEAD', async () => {
     expect(await changedPathsBetween(client, 'HEAD^', 'HEAD')).toEqual([
       'café.txt',
     ]);
+
+    git('mv', 'café.txt', 'renamed.txt');
+    commit('Rename prompt');
+    expect(await changedPathsBetween(client, after, 'HEAD')).toEqual([
+      'café.txt',
+      'renamed.txt',
+    ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

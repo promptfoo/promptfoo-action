@@ -373,7 +373,10 @@ export async function run(): Promise<void> {
           `GitHub only returns the first ${GITHUB_PULL_REQUEST_FILES_LIMIT} files changed in a pull request. Processing all matching prompt files to avoid missing changes.`,
         );
       } else {
-        changedFiles = pullRequestFiles.map((file) => file.filename);
+        changedFiles = pullRequestFiles.flatMap(
+          ({ filename, previous_filename }) =>
+            previous_filename ? [filename, previous_filename] : [filename],
+        );
       }
     } else if (event === 'workflow_dispatch') {
       core.info('Running in workflow_dispatch mode');
@@ -482,9 +485,11 @@ export async function run(): Promise<void> {
     // Extract dependencies from config file
     let dependencyChanged = false;
     if (changedFiles.length > 0) {
-      const dependencies =
-        extractFileDependencies(configAbsolutePath).map(toRepositoryPath);
-      if (dependencies.length > 0) {
+      const dependencies = extractFileDependencies(configAbsolutePath);
+      if (!dependencies) {
+        // Only Promptfoo can determine what this config loads.
+        dependencyChanged = true;
+      } else if (dependencies.length > 0) {
         core.debug(
           `Found ${dependencies.length} file dependencies in config: ${dependencies.join(', ')}`,
         );
@@ -492,7 +497,7 @@ export async function run(): Promise<void> {
         // Check if any changed file matches the dependencies
         dependencyChanged = dependencies.some((dep) => {
           // Direct file match
-          if (changedFiles.includes(dep)) {
+          if (dep === './' || changedFiles.includes(dep)) {
             return true;
           }
 

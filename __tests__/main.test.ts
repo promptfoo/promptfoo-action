@@ -661,6 +661,7 @@ describe('GitHub Action Main', () => {
       if (diffCalls.length > 0) {
         expect(diffCalls[0][0]).toEqual([
           '--name-only',
+          '--no-renames',
           '-z',
           'a'.repeat(40),
           'b'.repeat(40),
@@ -733,6 +734,7 @@ describe('GitHub Action Main', () => {
 
       expect(mockGitInterface.diff).toHaveBeenCalledWith([
         '--name-only',
+        '--no-renames',
         '-z',
         'a'.repeat(40),
         'b'.repeat(40),
@@ -926,6 +928,7 @@ describe('GitHub Action Main', () => {
       if (diffCalls.length > 0) {
         expect(diffCalls[0][0]).toEqual([
           '--name-only',
+          '--no-renames',
           '-z',
           'feature-branch',
           'HEAD',
@@ -949,20 +952,26 @@ describe('GitHub Action Main', () => {
       );
     });
 
-    test('should run when a direct config dependency changes', async () => {
-      mockOctokit.paginate.mockResolvedValue([
-        { filename: 'data/context.json' },
-      ]);
-      mockGlob.sync.mockReturnValue([]);
-      mockConfig.extractFileDependencies.mockReturnValue(['data/context.json']);
+    test.each([
+      { filename: 'data/context.json' },
+      { filename: 'data/renamed.json', previous_filename: 'data/context.json' },
+    ])(
+      'should run when a direct config dependency changes (%j)',
+      async (file) => {
+        mockOctokit.paginate.mockResolvedValue([file]);
+        mockGlob.sync.mockReturnValue([]);
+        mockConfig.extractFileDependencies.mockReturnValue([
+          'data/context.json',
+        ]);
 
-      await run();
+        await run();
 
-      expect(mockCore.info).toHaveBeenCalledWith(
-        'Detected changes in config file dependencies',
-      );
-      expect(mockExec.exec).toHaveBeenCalled();
-    });
+        expect(mockCore.info).toHaveBeenCalledWith(
+          'Detected changes in config file dependencies',
+        );
+        expect(mockExec.exec).toHaveBeenCalled();
+      },
+    );
 
     test('should run when a file inside a dependency directory changes', async () => {
       mockOctokit.paginate.mockResolvedValue([
@@ -992,6 +1001,19 @@ describe('GitHub Action Main', () => {
       expect(mockFsUtils.isDirectory).toHaveBeenCalledWith('data');
       expect(mockExec.exec).toHaveBeenCalled();
     });
+
+    test.each([[['./']], [undefined]])(
+      'should evaluate when dependencies are rooted at the workspace or unavailable (%j)',
+      async (dependencies) => {
+        mockOctokit.paginate.mockResolvedValue([{ filename: 'removed.txt' }]);
+        mockGlob.sync.mockReturnValue([]);
+        mockConfig.extractFileDependencies.mockReturnValue(dependencies);
+
+        await run();
+
+        expect(mockExec.exec).toHaveBeenCalled();
+      },
+    );
 
     test('should skip when config dependencies do not match changed files', async () => {
       mockOctokit.paginate.mockResolvedValue([{ filename: 'README.md' }]);
@@ -1597,6 +1619,7 @@ describe('GitHub Action Main', () => {
 
       expect(mockGitInterface.diff).toHaveBeenCalledWith([
         '--name-only',
+        '--no-renames',
         '-z',
         'feature/JIRA-123_update-deps',
         'HEAD',

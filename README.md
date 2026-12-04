@@ -314,8 +314,9 @@ changed files.
 ### How It Works
 
 - Direct file dependencies are compared with GitHub's changed-file list.
-- For wildcard dependencies, the action expands existing matches and also
-  watches the non-wildcard directory prefix conservatively.
+- For wildcard dependencies, the action watches the directory prefix before
+  the first wildcard. This includes deleted matches. A wildcard at the
+  workspace root watches the entire workspace.
 - A directory dependency watches all changed files below that directory.
 - Dependency detection matters when `prompts` is set and the action is deciding
   whether it can safely skip an evaluation. Without `prompts`, the config is
