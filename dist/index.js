@@ -37099,7 +37099,7 @@ function extractFileDependencies(configPath) {
       debug("Config file is empty or invalid");
       return [];
     }
-    const resolveConfigDependency = (filePath, source) => {
+    const resolveConfigDependency = (filePath, source, extensionBase) => {
       try {
         if (!filePath) {
           throw new Error(`${source} is empty`);
@@ -37107,8 +37107,8 @@ function extractFileDependencies(configPath) {
         if (filePath.includes("\0")) {
           throw new Error(`${source} contains an invalid null byte`);
         }
-        const absolutePath = path5.resolve(path5.join(configDir, filePath));
-        if (!isPathInside(dependencyRoot, absolutePath)) {
+        const absolutePath = extensionBase === void 0 ? path5.resolve(path5.join(configDir, filePath)) : path5.resolve(extensionBase, filePath);
+        if (!isPathInside(dependencyRoot, absolutePath) && !(extensionBase !== void 0 && isPathInside(cwd, absolutePath))) {
           throw new Error(
             `${source} must stay within the repository workspace`
           );
@@ -37226,6 +37226,25 @@ function extractFileDependencies(configPath) {
       for (const test of config2.tests) {
         extractVarFiles(test.vars);
         extractAssertFiles(test.assert);
+      }
+    }
+    if (Array.isArray(config2.extensions)) {
+      const extensionBase = typeof config2.basePath === "string" ? path5.resolve(configDir, config2.basePath) : configDir;
+      for (const extension of config2.extensions) {
+        if (typeof extension !== "string" || !extension.startsWith("file://")) {
+          continue;
+        }
+        const filePath = extension.slice("file://".length);
+        const normalizedPath = process.platform === "win32" ? filePath.replace(/^\/([A-Za-z]:[\\/])/, "$1") : filePath;
+        const selector = normalizedPath.lastIndexOf(":");
+        const extensionPath = resolveConfigDependency(
+          selector > 1 ? normalizedPath.slice(0, selector) : normalizedPath,
+          "extension hook dependency",
+          extensionBase
+        );
+        if (extensionPath) {
+          dependencies.add(extensionPath);
+        }
       }
     }
     return Array.from(dependencies).map((dep) => {

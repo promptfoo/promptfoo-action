@@ -964,6 +964,30 @@ describe('GitHub Action Main', () => {
       expect(mockExec.exec).toHaveBeenCalled();
     });
 
+    test('should evaluate when only a configured extension hook changes', async () => {
+      const { extractFileDependencies } = await vi.importActual<typeof config>(
+        '../src/utils/config',
+      );
+      mockConfig.extractFileDependencies.mockImplementationOnce(
+        extractFileDependencies,
+      );
+      mockFs.readFileSync.mockReturnValueOnce(`
+basePath: suite
+extensions:
+  - file://hooks/policy.js:beforeAll
+`);
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'suite/hooks/policy.js' },
+      ]);
+
+      await run();
+
+      expect(mockCore.info).toHaveBeenCalledWith(
+        'Detected changes in config file dependencies',
+      );
+      expect(mockExec.exec).toHaveBeenCalled();
+    });
+
     test('should run when a file inside a dependency directory changes', async () => {
       mockOctokit.paginate.mockResolvedValue([
         { filename: 'data/nested/context.json' },

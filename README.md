@@ -288,7 +288,8 @@ Files are loaded in the order listed. A later file overrides earlier files and e
 
 When `prompts` is configured, the action also checks file dependencies referenced
 by the Promptfoo config before deciding to skip an evaluation. This includes
-custom providers, prompt files, test variables, and assertion files.
+custom providers, prompt files, test variables, assertion files, and local
+extension hook files declared in `extensions`.
 
 If the workflow uses an `on.<event>.paths` filter, include these dependency
 paths there too; GitHub must start the workflow before the action can inspect
@@ -301,6 +302,8 @@ changed files.
    providers:
      - file://custom_provider.py
      - id: file://providers/my_provider.js
+   extensions:
+     - file://hooks/policy.js:beforeAll
    ```
 
 2. **Wildcard patterns:**
