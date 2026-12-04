@@ -34565,7 +34565,7 @@ async function createCacheManifest(cachePath, outputPath) {
 }
 
 // src/utils/config.ts
-var fs7 = __toESM(require("fs"));
+var fs6 = __toESM(require("fs"));
 
 // node_modules/js-yaml/dist/js-yaml.mjs
 var NOT_RESOLVED = /* @__PURE__ */ Symbol("NOT_RESOLVED");
@@ -37065,29 +37065,38 @@ var CHOMPING_KEEP = CHOMPING_MODE.KEEP;
 
 // src/utils/config.ts
 var path5 = __toESM(require("path"));
-
-// src/utils/fs.ts
-var fs6 = __toESM(require("fs"));
-function isDirectory2(filePath) {
-  try {
-    return fs6.statSync(filePath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-// src/utils/config.ts
 function isPathInside(baseDir, targetPath) {
   const relativePath = path5.relative(baseDir, targetPath);
   return relativePath === "" || relativePath !== ".." && !relativePath.startsWith(`..${path5.sep}`) && !path5.isAbsolute(relativePath);
+}
+function getPromptFilePath(prompt) {
+  if (prompt.startsWith("exec:")) {
+    const executable = prompt.slice("exec:".length).trimStart().match(/^(['"])(.*?)\1|^(\S+)/);
+    return (executable?.[2] ?? executable?.[3])?.replace(/^file:\/\//, "");
+  }
+  const filePath = prompt.replace(
+    /(\.(?:py|rb|go|[cm]?[jt]s)):[^/\\:]+$/i,
+    "$1"
+  );
+  if (filePath.startsWith("file://")) {
+    return filePath.slice("file://".length);
+  }
+  if (!filePath.includes("\n") && /\.(?:[cm]?[jt]s|bash|bat|cmd|csv|exe|j2|jsonl?|md|pl|ps1|py|rb|sh|txt|ya?ml)$/i.test(
+    filePath
+  )) {
+    return filePath;
+  }
 }
 function extractFileDependencies(configPath) {
   const dependencies = /* @__PURE__ */ new Set();
   const configDir = path5.dirname(configPath);
   const cwd = process.cwd();
   const dependencyRoot = isPathInside(cwd, configDir) ? cwd : configDir;
+  if (/\.[cm]?[jt]s$/i.test(configPath)) {
+    return void 0;
+  }
   try {
-    const configContent = fs7.readFileSync(configPath, "utf8");
+    const configContent = fs6.readFileSync(configPath, "utf8");
     if (!configContent.trim()) {
       debug("Config file is empty or invalid");
       return [];
@@ -37107,7 +37116,7 @@ function extractFileDependencies(configPath) {
         if (filePath.includes("\0")) {
           throw new Error(`${source} contains an invalid null byte`);
         }
-        const absolutePath = path5.resolve(path5.join(configDir, filePath));
+        const absolutePath = path5.resolve(configDir, filePath);
         if (!isPathInside(dependencyRoot, absolutePath)) {
           throw new Error(
             `${source} must stay within the repository workspace`
@@ -37123,8 +37132,14 @@ function extractFileDependencies(configPath) {
         return void 0;
       }
     };
-    const processFileUrl = (fileUrl) => {
-      const filePath = fileUrl.replace("file://", "");
+    const globOptions = {
+      magicalBraces: true,
+      windowsPathsNoEscape: path5.sep === "\\"
+    };
+    const processFilePath = (filePath) => {
+      if (globOptions.windowsPathsNoEscape && /^\/[A-Za-z]:[\\/]/.test(filePath)) {
+        filePath = filePath.slice(1);
+      }
       const absolutePath = resolveConfigDependency(
         filePath,
         "config file dependency"
@@ -37132,35 +37147,26 @@ function extractFileDependencies(configPath) {
       if (!absolutePath) {
         return;
       }
-      if (je(filePath, { magicalBraces: true })) {
-        const matches = Cn(absolutePath, { nodir: true });
-        for (const match of matches) {
-          const absoluteMatch = path5.resolve(match);
-          if (isPathInside(dependencyRoot, absoluteMatch)) {
-            dependencies.add(absoluteMatch);
-          } else {
-            warning(
-              `Ignoring unsafe config dependency match "${match}": config file dependency glob match must stay within the repository workspace`
-            );
-          }
-        }
-        const pathParts = filePath.split("/");
-        let basePath = "";
-        for (const part of pathParts) {
-          if (je(part, { magicalBraces: true })) {
+      if (je(filePath, globOptions)) {
+        const relativePattern = path5.relative(dependencyRoot, absolutePath);
+        let basePath = dependencyRoot;
+        for (const part of relativePattern.split(path5.sep)) {
+          if (je(part, globOptions)) {
             break;
           }
-          basePath = basePath ? path5.join(basePath, part) : part;
+          basePath = path5.join(basePath, st(part, globOptions));
         }
-        if (basePath) {
-          dependencies.add(path5.resolve(path5.join(configDir, basePath)));
+        if (isPathInside(dependencyRoot, basePath)) {
+          dependencies.add(`${basePath}${path5.sep}`);
         }
-      } else if (isDirectory2(absolutePath)) {
-        const directoryPath = fileUrl.endsWith("/") ? `${absolutePath.replace(/[\\/]+$/, "")}${path5.sep}` : absolutePath;
-        dependencies.add(directoryPath);
       } else {
-        dependencies.add(absolutePath);
+        dependencies.add(
+          filePath.endsWith("/") ? `${absolutePath}${path5.sep}` : absolutePath
+        );
       }
+    };
+    const processFileUrl = (fileUrl) => {
+      processFilePath(fileUrl.slice("file://".length));
     };
     if (config2.providers) {
       for (const provider of config2.providers) {
@@ -37172,16 +37178,23 @@ function extractFileDependencies(configPath) {
       }
     }
     if (config2.prompts) {
-      for (const prompt of config2.prompts) {
-        if (typeof prompt === "string" && prompt.startsWith("file://")) {
-          processFileUrl(prompt);
-        } else if (typeof prompt === "object" && prompt.file) {
+      const prompts = typeof config2.prompts === "string" ? [config2.prompts] : Array.isArray(config2.prompts) ? config2.prompts : Object.keys(config2.prompts);
+      for (const prompt of prompts) {
+        if (typeof prompt !== "string" && typeof prompt?.file === "string") {
           const absolutePath = resolveConfigDependency(
             prompt.file,
             "prompt file dependency"
           );
           if (absolutePath) {
             dependencies.add(absolutePath);
+          }
+          continue;
+        }
+        const reference = typeof prompt === "string" ? prompt : prompt?.raw ?? prompt?.id;
+        if (typeof reference === "string") {
+          const filePath = getPromptFilePath(reference);
+          if (filePath !== void 0) {
+            processFilePath(filePath);
           }
         }
       }
@@ -37231,22 +37244,39 @@ function extractFileDependencies(configPath) {
     return Array.from(dependencies).map((dep) => {
       const relativePath = path5.relative(cwd, dep);
       const repositoryPath = relativePath.split(path5.sep).join("/");
-      if (/[\\/]$/.test(dep) && !repositoryPath.endsWith("/")) {
-        return `${repositoryPath}/`;
+      if (dep.endsWith(path5.sep)) {
+        return `${repositoryPath || "."}/`;
       }
       return repositoryPath;
     });
-  } catch (error2) {
+  } catch {
     warning(
-      `Failed to extract dependencies from config: ${error2 instanceof Error ? error2.message : String(error2)}`
+      "Could not determine file dependencies from the Promptfoo config."
     );
-    return [];
+    return void 0;
+  }
+}
+
+// src/utils/fs.ts
+var fs7 = __toESM(require("fs"));
+function isDirectory2(filePath) {
+  try {
+    return fs7.statSync(filePath).isDirectory();
+  } catch {
+    return false;
   }
 }
 
 // src/utils/git.ts
 async function changedPathsBetween(git2, base, head) {
-  const paths = await git2.diff(["--name-only", "-z", base, head, "--"]);
+  const paths = await git2.diff([
+    "--name-only",
+    "--no-renames",
+    "-z",
+    base,
+    head,
+    "--"
+  ]);
   return paths.split("\0").filter(Boolean);
 }
 
@@ -37838,7 +37868,9 @@ async function run() {
           `GitHub only returns the first ${GITHUB_PULL_REQUEST_FILES_LIMIT} files changed in a pull request. Processing all matching prompt files to avoid missing changes.`
         );
       } else {
-        changedFiles = pullRequestFiles.map((file) => file.filename);
+        changedFiles = pullRequestFiles.flatMap(
+          ({ filename, previous_filename }) => previous_filename ? [filename, previous_filename] : [filename]
+        );
       }
     } else if (event === "workflow_dispatch") {
       info("Running in workflow_dispatch mode");
@@ -37914,13 +37946,15 @@ async function run() {
     const configChanged = changedFiles.length > 0 && changedFiles.includes(configRepositoryPath);
     let dependencyChanged = false;
     if (changedFiles.length > 0) {
-      const dependencies = extractFileDependencies(configAbsolutePath).map(toRepositoryPath);
-      if (dependencies.length > 0) {
+      const dependencies = extractFileDependencies(configAbsolutePath);
+      if (!dependencies) {
+        dependencyChanged = true;
+      } else if (dependencies.length > 0) {
         debug(
           `Found ${dependencies.length} file dependencies in config: ${dependencies.join(", ")}`
         );
         dependencyChanged = dependencies.some((dep) => {
-          if (changedFiles.includes(dep)) {
+          if (dep === "./" || changedFiles.includes(dep)) {
             return true;
           }
           if (dep.endsWith("/") || isDirectory2(dep)) {
