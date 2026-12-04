@@ -19,7 +19,7 @@ if (!packagePath) {
 const { bin } = JSON.parse(readFileSync(packagePath, 'utf8'));
 const entry = typeof bin === 'string' ? bin : bin.promptfoo;
 const [cwd, ...args] = process.argv.slice(2);
-// Start the CLI with the action's Node executable, without a shell or a
+// Reuse the launcher's Node executable directly, without a shell or a
 // second executable search in the evaluation directory.
 const result = spawnSync(
   process.execPath,

@@ -472,7 +472,7 @@ describe('GitHub Action Main', () => {
         '--package',
         'promptfoo@latest',
         '--',
-        process.execPath,
+        'node',
         path.join(actionDirectory, 'run-promptfoo.cjs'),
         path.join(process.cwd(), 'evals'),
         'eval',

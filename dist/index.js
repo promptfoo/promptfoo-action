@@ -38123,7 +38123,7 @@ async function run() {
         "--package",
         `promptfoo@${version}`,
         "--",
-        process.execPath,
+        "node",
         path6.join(actionDirectory, "run-promptfoo.cjs"),
         workingDirectory,
         ...promptfooArgs

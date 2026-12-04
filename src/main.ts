@@ -652,7 +652,7 @@ export async function run(): Promise<void> {
         '--package',
         `promptfoo@${version}`,
         '--',
-        process.execPath,
+        'node',
         path.join(actionDirectory, 'run-promptfoo.cjs'),
         workingDirectory,
         ...promptfooArgs,
