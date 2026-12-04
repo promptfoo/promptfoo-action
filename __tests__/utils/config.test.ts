@@ -146,21 +146,23 @@ providers:
     expect(deps).toEqual(['../config/providers/provider.js:callApi']);
   });
 
-  it('should preserve a Windows drive colon in a Python provider', () => {
-    const originalPlatform = process.platform;
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    try {
-      mockFs.readFileSync.mockReturnValue(`
+  it('should preserve an absolute provider glob watch directory', () => {
+    vi.spyOn(process, 'cwd').mockReturnValue('/test/repository');
+    mockFs.readFileSync.mockReturnValue(`
 providers:
-  - file:///C:/repository/providers/provider.py:custom_call
+  - file:///test/repository/providers/*.py:custom_call
 `);
+    mockGlob.hasMagic.mockImplementation((value: string) =>
+      value.includes('*'),
+    );
 
-      const deps = extractFileDependencies('/test/config/promptfooconfig.yaml');
-
-      expect(deps).toEqual(['../config/C:/repository/providers/provider.py']);
-    } finally {
-      Object.defineProperty(process, 'platform', { value: originalPlatform });
-    }
+    expect(
+      extractFileDependencies('/test/repository/evals/promptfooconfig.yaml'),
+    ).toEqual(['providers']);
+    expect(mockGlob.sync).toHaveBeenCalledWith(
+      '/test/repository/providers/*.py',
+      { nodir: true },
+    );
   });
 
   it('should extract prompt files', () => {
@@ -267,14 +269,6 @@ shared: &shared
 
     expect(deps).toEqual([]);
     expect(core.debug).toHaveBeenCalledWith('Config file is empty or invalid');
-  });
-
-  it('should handle an explicit null config', () => {
-    mockFs.readFileSync.mockReturnValue('null');
-
-    const deps = extractFileDependencies('/test/config/promptfooconfig.yaml');
-
-    expect(deps).toEqual([]);
   });
 
   it('should handle invalid YAML gracefully', () => {

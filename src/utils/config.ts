@@ -84,10 +84,9 @@ export function extractFileDependencies(configPath: string): string[] {
           throw new Error(`${source} contains an invalid null byte`);
         }
 
-        const absolutePath =
-          preserveAbsolute && path.isAbsolute(filePath)
-            ? path.normalize(filePath)
-            : path.resolve(path.join(configDir, filePath));
+        const absolutePath = preserveAbsolute
+          ? path.resolve(configDir, filePath)
+          : path.resolve(path.join(configDir, filePath));
         if (!isPathInside(dependencyRoot, absolutePath)) {
           throw new Error(
             `${source} must stay within the repository workspace`,
@@ -137,15 +136,21 @@ export function extractFileDependencies(configPath: string): string[] {
         // Also add the base directory for watching
         // Extract the non-glob part of the path
         const pathParts = filePath.split('/');
-        let basePath = '';
+        const baseParts: string[] = [];
         for (const part of pathParts) {
           if (glob.hasMagic(part, { magicalBraces: true })) {
             break;
           }
-          basePath = basePath ? path.join(basePath, part) : part;
+          baseParts.push(part);
         }
+        // Joining the original segments preserves an absolute provider's root.
+        const basePath = baseParts.join('/');
         if (basePath) {
-          dependencies.add(path.resolve(path.join(configDir, basePath)));
+          dependencies.add(
+            isProvider
+              ? path.resolve(configDir, basePath)
+              : path.resolve(path.join(configDir, basePath)),
+          );
         }
       } else if (isDirectory(absolutePath)) {
         // It's a directory, preserve trailing slash if it was there

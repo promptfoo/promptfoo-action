@@ -37116,7 +37116,7 @@ function extractFileDependencies(configPath) {
         if (filePath.includes("\0")) {
           throw new Error(`${source} contains an invalid null byte`);
         }
-        const absolutePath = preserveAbsolute && path5.isAbsolute(filePath) ? path5.normalize(filePath) : path5.resolve(path5.join(configDir, filePath));
+        const absolutePath = preserveAbsolute ? path5.resolve(configDir, filePath) : path5.resolve(path5.join(configDir, filePath));
         if (!isPathInside(dependencyRoot, absolutePath)) {
           throw new Error(
             `${source} must stay within the repository workspace`
@@ -37155,15 +37155,18 @@ function extractFileDependencies(configPath) {
           }
         }
         const pathParts = filePath.split("/");
-        let basePath = "";
+        const baseParts = [];
         for (const part of pathParts) {
           if (je(part, { magicalBraces: true })) {
             break;
           }
-          basePath = basePath ? path5.join(basePath, part) : part;
+          baseParts.push(part);
         }
+        const basePath = baseParts.join("/");
         if (basePath) {
-          dependencies.add(path5.resolve(path5.join(configDir, basePath)));
+          dependencies.add(
+            isProvider ? path5.resolve(configDir, basePath) : path5.resolve(path5.join(configDir, basePath))
+          );
         }
       } else if (isDirectory2(absolutePath)) {
         const directoryPath = fileUrl.endsWith("/") ? `${absolutePath.replace(/[\\/]+$/, "")}${path5.sep}` : absolutePath;
@@ -37934,13 +37937,10 @@ async function run() {
           if (changedFiles.includes(dep)) {
             return true;
           }
-          if (dep.endsWith("/") || isDirectory2(dep)) {
-            const depDir = dep.endsWith("/") ? dep : `${dep}/`;
-            return changedFiles.some(
-              (changedFile) => changedFile.startsWith(depDir)
-            );
-          }
-          return false;
+          const depDir = dep.endsWith("/") ? dep : `${dep}/`;
+          return changedFiles.some(
+            (changedFile) => changedFile.startsWith(depDir)
+          );
         });
         if (dependencyChanged) {
           info("Detected changes in config file dependencies");
