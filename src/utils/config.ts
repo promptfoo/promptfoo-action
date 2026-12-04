@@ -6,7 +6,7 @@ import * as path from 'path';
 import { isDirectory } from './fs';
 
 export interface PromptfooConfig {
-  providers?: Array<string | { id?: string; [key: string]: unknown }>;
+  providers?: string | Array<string | { id?: string; [key: string]: unknown }>;
   prompts?: Array<string | { file?: string; [key: string]: unknown }>;
   tests?: Array<{
     vars?: { [key: string]: string | { file?: string } };
@@ -27,6 +27,22 @@ function isPathInside(baseDir: string, targetPath: string): boolean {
       !relativePath.startsWith(`..${path.sep}`) &&
       !path.isAbsolute(relativePath))
   );
+}
+
+function providerFilePath(fileUrl: string): string {
+  const encodedPath = fileUrl.slice('file://'.length);
+  const rawPath =
+    process.platform === 'win32' && /^\/[A-Za-z]:[\\/]/.test(encodedPath)
+      ? encodedPath.slice(1)
+      : encodedPath;
+  const functionSeparator = rawPath.lastIndexOf(':');
+  if (
+    functionSeparator > 1 &&
+    rawPath.slice(0, functionSeparator).endsWith('.py')
+  ) {
+    return rawPath.slice(0, functionSeparator);
+  }
+  return rawPath;
 }
 
 /**
@@ -58,6 +74,7 @@ export function extractFileDependencies(configPath: string): string[] {
     const resolveConfigDependency = (
       filePath: string,
       source: string,
+      preserveAbsolute = false,
     ): string | undefined => {
       try {
         if (!filePath) {
@@ -67,7 +84,9 @@ export function extractFileDependencies(configPath: string): string[] {
           throw new Error(`${source} contains an invalid null byte`);
         }
 
-        const absolutePath = path.resolve(path.join(configDir, filePath));
+        const absolutePath = preserveAbsolute
+          ? path.resolve(configDir, filePath)
+          : path.resolve(path.join(configDir, filePath));
         if (!isPathInside(dependencyRoot, absolutePath)) {
           throw new Error(
             `${source} must stay within the repository workspace`,
@@ -86,11 +105,14 @@ export function extractFileDependencies(configPath: string): string[] {
     };
 
     // Helper function to process file:// paths with glob support
-    const processFileUrl = (fileUrl: string): void => {
-      const filePath = fileUrl.replace('file://', '');
+    const processFileUrl = (fileUrl: string, isProvider = false): void => {
+      const filePath = isProvider
+        ? providerFilePath(fileUrl)
+        : fileUrl.slice('file://'.length);
       const absolutePath = resolveConfigDependency(
         filePath,
         'config file dependency',
+        isProvider,
       );
       if (!absolutePath) {
         return;
@@ -114,15 +136,24 @@ export function extractFileDependencies(configPath: string): string[] {
         // Also add the base directory for watching
         // Extract the non-glob part of the path
         const pathParts = filePath.split('/');
-        let basePath = '';
+        const baseParts: string[] = [];
         for (const part of pathParts) {
           if (glob.hasMagic(part, { magicalBraces: true })) {
             break;
           }
-          basePath = basePath ? path.join(basePath, part) : part;
+          baseParts.push(part);
         }
+        // Joining the original segments preserves an absolute provider's root.
+        const basePath = baseParts.join('/');
         if (basePath) {
-          dependencies.add(path.resolve(path.join(configDir, basePath)));
+          const absoluteBasePath = resolveConfigDependency(
+            basePath,
+            'config dependency watch directory',
+            isProvider,
+          );
+          if (absoluteBasePath) {
+            dependencies.add(absoluteBasePath);
+          }
         }
       } else if (isDirectory(absolutePath)) {
         // It's a directory, preserve trailing slash if it was there
@@ -138,14 +169,18 @@ export function extractFileDependencies(configPath: string): string[] {
 
     // Extract provider files
     if (config.providers) {
-      for (const provider of config.providers) {
+      const providers =
+        typeof config.providers === 'string'
+          ? [config.providers]
+          : config.providers;
+      for (const provider of providers) {
         if (typeof provider === 'string' && provider.startsWith('file://')) {
-          processFileUrl(provider);
+          processFileUrl(provider, true);
         } else if (
           typeof provider === 'object' &&
           provider.id?.startsWith('file://')
         ) {
-          processFileUrl(provider.id);
+          processFileUrl(provider.id, true);
         }
       }
     }

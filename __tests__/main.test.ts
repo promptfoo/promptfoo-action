@@ -102,7 +102,8 @@ vi.mock('fs', async () => {
     },
   };
 });
-vi.mock('glob', () => ({
+vi.mock('glob', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('glob')>()),
   sync: vi.fn(),
 }));
 vi.mock('dotenv');
@@ -964,6 +965,53 @@ describe('GitHub Action Main', () => {
       expect(mockExec.exec).toHaveBeenCalled();
     });
 
+    test.each([
+      [
+        'file://providers/provider.py:custom_call',
+        'providers/provider.py',
+        true,
+      ],
+      [
+        `file://${path.resolve('providers/provider.py')}:custom_call`,
+        'providers/provider.py',
+        true,
+      ],
+      [
+        `file://${path.resolve('providers/*.py')}:custom_call`,
+        'providers/deleted.py',
+        true,
+      ],
+      ['file://providers/provider.py:custom_call', 'README.md', false],
+      ['file://providers/*.py:custom_call', 'providers-other/file.py', false],
+    ])(
+      'should gate %s against %s (run: %s)',
+      async (provider, changedFile, shouldRun) => {
+        const actualConfig = await vi.importActual<typeof config>(
+          '../src/utils/config',
+        );
+        mockConfig.extractFileDependencies.mockImplementationOnce(
+          actualConfig.extractFileDependencies,
+        );
+        mockFs.readFileSync.mockReturnValueOnce(
+          JSON.stringify({ providers: [provider] }),
+        );
+        mockOctokit.paginate.mockResolvedValue([{ filename: changedFile }]);
+        mockGlob.sync.mockReturnValue([]);
+
+        await run();
+
+        expect(mockCore.setFailed).not.toHaveBeenCalled();
+        if (shouldRun) {
+          expect(mockCore.info).toHaveBeenCalledWith(
+            'Detected changes in config file dependencies',
+          );
+          expect(mockExec.exec).toHaveBeenCalled();
+        } else {
+          expect(mockExec.exec).not.toHaveBeenCalled();
+        }
+      },
+    );
+
     test('should run when a file inside a dependency directory changes', async () => {
       mockOctokit.paginate.mockResolvedValue([
         { filename: 'data/nested/context.json' },
@@ -979,17 +1027,18 @@ describe('GitHub Action Main', () => {
       expect(mockExec.exec).toHaveBeenCalled();
     });
 
-    test('should detect dependency directories without a trailing slash', async () => {
+    test('should detect deleted dependency directories without a trailing slash', async () => {
       mockOctokit.paginate.mockResolvedValue([
         { filename: 'data/context.json' },
       ]);
       mockGlob.sync.mockReturnValue([]);
       mockConfig.extractFileDependencies.mockReturnValue(['data']);
-      mockFsUtils.isDirectory.mockReturnValue(true);
 
       await run();
 
-      expect(mockFsUtils.isDirectory).toHaveBeenCalledWith('data');
+      expect(mockCore.info).toHaveBeenCalledWith(
+        'Detected changes in config file dependencies',
+      );
       expect(mockExec.exec).toHaveBeenCalled();
     });
 

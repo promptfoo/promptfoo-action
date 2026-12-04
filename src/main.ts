@@ -20,7 +20,6 @@ import {
   formatErrorMessage,
   PromptfooActionError,
 } from './utils/errors';
-import { isDirectory } from './utils/fs';
 import { changedPathsBetween } from './utils/git';
 import {
   parseOptionalPercentage,
@@ -496,15 +495,11 @@ export async function run(): Promise<void> {
             return true;
           }
 
-          // Check if the dependency is a directory and any changed file is within it
-          if (dep.endsWith('/') || isDirectory(dep)) {
-            const depDir = dep.endsWith('/') ? dep : `${dep}/`;
-            return changedFiles.some((changedFile) =>
-              changedFile.startsWith(depDir),
-            );
-          }
-
-          return false;
+          // Match children even when the dependency directory was deleted.
+          const depDir = dep.endsWith('/') ? dep : `${dep}/`;
+          return changedFiles.some((changedFile) =>
+            changedFile.startsWith(depDir),
+          );
         });
 
         if (dependencyChanged) {
