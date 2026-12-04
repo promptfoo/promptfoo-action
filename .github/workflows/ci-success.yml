@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Wait for all PR checks to succeed
-        uses: promptfoo/.github/.github/actions/ci-success@10fb60ee3167be1ffffaff46b0ad23ea66ab0d33 # main
+        uses: promptfoo/.github/.github/actions/ci-success@ef487d60bfbf357b1af0f50a6a19990192e1c442 # main
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           timeout-seconds: 300
