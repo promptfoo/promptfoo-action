@@ -14,13 +14,14 @@ import {
   setupCacheEnvironment,
 } from './utils/cache';
 import { extractFileDependencies } from './utils/config';
-import { loadEnvironmentFile } from './utils/env';
+import { readEnvironmentFile } from './utils/env';
 import {
   ErrorCodes,
   formatErrorMessage,
   PromptfooActionError,
 } from './utils/errors';
 import { isDirectory } from './utils/fs';
+import { changedPathsBetween } from './utils/git';
 import {
   parseOptionalPercentage,
   parseOptionalPositiveInt,
@@ -31,7 +32,7 @@ import {
   formatRepeatFailureMessage,
 } from './utils/thresholds';
 
-const gitInterface = simpleGit();
+const git = simpleGit();
 const GITHUB_PULL_REQUEST_FILES_LIMIT = 3000;
 
 function toRepositoryPath(filePath: string): string {
@@ -279,53 +280,59 @@ export async function run(): Promise<void> {
       }
     }
 
-    // Load .env files if specified
-    if (envFiles) {
-      const envFileList = envFiles
-        .split(',')
-        .map((f) => f.trim())
-        .filter(Boolean);
-      for (const envFile of envFileList) {
-        const envFilePath = path.join(workingDirectory, envFile);
-        if (fs.existsSync(envFilePath)) {
-          core.info(`Loading environment variables from ${envFilePath}`);
-          loadEnvironmentFile(envFilePath);
-          core.info(`Successfully loaded ${envFilePath}`);
-        } else {
+    // Validate the full set before applying any repository values. Assign in
+    // file order to preserve precedence on case-insensitive runners as well.
+    const fileEnvironments = envFiles
+      .split(',')
+      .map((file) => file.trim())
+      .filter(Boolean)
+      .map((file) => {
+        const filePath = path.join(workingDirectory, file);
+        if (!fs.existsSync(filePath)) {
           throw new PromptfooActionError(
-            `Environment file ${envFilePath} not found`,
+            `Environment file ${filePath} not found`,
             ErrorCodes.ENV_FILE_NOT_FOUND,
             `Make sure the file path is correct relative to ${workingDirectory}`,
           );
         }
+        core.info(`Loading environment variables from ${filePath}`);
+        return readEnvironmentFile(filePath);
+      });
+    Object.assign(process.env, ...fileEnvironments);
+
+    const providerInputs = {
+      OPENAI_API_KEY: openaiApiKey,
+      AZURE_OPENAI_API_KEY: azureApiKey,
+      ANTHROPIC_API_KEY: anthropicApiKey,
+      HF_API_TOKEN: huggingfaceApiKey,
+      AWS_ACCESS_KEY_ID: awsAccessKeyId,
+      AWS_SECRET_ACCESS_KEY: awsSecretAccessKey,
+      REPLICATE_API_KEY: replicateApiKey,
+      PALM_API_KEY: palmApiKey,
+      VERTEX_API_KEY: vertexApiKey,
+      COHERE_API_KEY: cohereApiKey,
+      MISTRAL_API_KEY: mistralApiKey,
+      GROQ_API_KEY: groqApiKey,
+    };
+    const providerOverrides: Record<string, string> = {};
+    for (const [name, inputValue] of Object.entries(providerInputs)) {
+      const environmentValue = process.env[name];
+      if (environmentValue && environmentValue !== inputValue) {
+        core.setSecret(environmentValue);
+      }
+      if (inputValue) {
+        core.setSecret(inputValue);
+        providerOverrides[name] = inputValue;
       }
     }
-
-    const apiKeys = [
-      openaiApiKey,
-      azureApiKey,
-      anthropicApiKey,
-      huggingfaceApiKey,
-      awsAccessKeyId,
-      awsSecretAccessKey,
-      replicateApiKey,
-      palmApiKey,
-      vertexApiKey,
-      cohereApiKey,
-      mistralApiKey,
-      groqApiKey,
-      process.env.PROMPTFOO_API_KEY,
-    ];
-    for (const key of apiKeys) {
-      if (key) {
-        core.setSecret(key);
-      }
+    if (process.env.PROMPTFOO_API_KEY) {
+      core.setSecret(process.env.PROMPTFOO_API_KEY);
     }
     core.setSecret(githubToken);
     const octokit = github.getOctokit(githubToken);
 
     const event = github.context.eventName;
-    let changedFiles = '';
+    let changedFiles: string[] = [];
     let isPullRequest = false;
     let pullRequestNumber: number | undefined;
 
@@ -351,7 +358,7 @@ export async function run(): Promise<void> {
           `GitHub only returns the first ${GITHUB_PULL_REQUEST_FILES_LIMIT} files changed in a pull request. Processing all matching prompt files to avoid missing changes.`,
         );
       } else {
-        changedFiles = pullRequestFiles.map((file) => file.filename).join('\n');
+        changedFiles = pullRequestFiles.map((file) => file.filename);
       }
     } else if (event === 'workflow_dispatch') {
       core.info('Running in workflow_dispatch mode');
@@ -368,27 +375,21 @@ export async function run(): Promise<void> {
 
       if (filesInput) {
         // Option 1: Use provided file list
-        changedFiles = filesInput;
-        core.info(`Using manually specified files: ${changedFiles}`);
+        changedFiles = filesInput.split('\n').filter(Boolean);
+        core.info(`Using manually specified files: ${filesInput}`);
       } else {
         // Option 2: Compare against base (default to previous commit)
         validateGitRevision(compareBase);
         try {
-          changedFiles = await gitInterface.diff([
-            '--name-only',
-            compareBase,
-            'HEAD',
-            '--',
-          ]);
+          changedFiles = await changedPathsBetween(git, compareBase, 'HEAD');
           core.info(
-            `Comparing against ${compareBase}, found changed files: ${changedFiles}`,
+            `Comparing against ${compareBase}, found changed files: ${changedFiles.join('\n')}`,
           );
         } catch (error) {
           // Option 3: If comparison fails, we'll process all matching prompt files
           core.warning(
             `Could not compare against ${compareBase}: ${error}. Will process all matching prompt files.`,
           );
-          changedFiles = '';
         }
       }
     } else if (event === 'push') {
@@ -406,27 +407,20 @@ export async function run(): Promise<void> {
         validateCommitSha(beforeSha, 'before commit');
         validateCommitSha(afterSha, 'after commit');
         try {
-          changedFiles = await gitInterface.diff([
-            '--name-only',
-            beforeSha,
-            afterSha,
-            '--',
-          ]);
+          changedFiles = await changedPathsBetween(git, beforeSha, afterSha);
           core.info(
-            `Comparing ${beforeSha}..${afterSha}, found changed files: ${changedFiles}`,
+            `Comparing ${beforeSha}..${afterSha}, found changed files: ${changedFiles.join('\n')}`,
           );
         } catch (error) {
           core.warning(
             `Could not compare commits: ${error}. Will process all matching prompt files.`,
           );
-          changedFiles = '';
         }
       } else {
         // First commit or unable to get before SHA
         core.info(
           'Unable to determine changed files from push event. Will process all matching prompt files.',
         );
-        changedFiles = '';
       }
     } else {
       core.warning(
@@ -436,7 +430,6 @@ export async function run(): Promise<void> {
 
     // Resolve glob patterns to file paths
     const promptFiles: string[] = [];
-    const changedFilesList = changedFiles.split('\n').filter((f) => f);
 
     for (const globPattern of promptFilesGlobs) {
       const matches = glob.sync(globPattern, {
@@ -444,7 +437,7 @@ export async function run(): Promise<void> {
         nodir: true,
       });
 
-      if (changedFilesList.length > 0) {
+      if (changedFiles.length > 0) {
         // Filter to only changed files
         const changedMatches = matches.filter((file) => {
           const repositoryFile = toRepositoryPath(
@@ -452,7 +445,7 @@ export async function run(): Promise<void> {
           );
           return (
             repositoryFile !== configRepositoryPath &&
-            changedFilesList.includes(repositoryFile)
+            changedFiles.includes(repositoryFile)
           );
         });
         promptFiles.push(...changedMatches);
@@ -469,12 +462,11 @@ export async function run(): Promise<void> {
     }
 
     const configChanged =
-      changedFilesList.length > 0 &&
-      changedFilesList.includes(configRepositoryPath);
+      changedFiles.length > 0 && changedFiles.includes(configRepositoryPath);
 
     // Extract dependencies from config file
     let dependencyChanged = false;
-    if (changedFilesList.length > 0) {
+    if (changedFiles.length > 0) {
       const dependencies =
         extractFileDependencies(configAbsolutePath).map(toRepositoryPath);
       if (dependencies.length > 0) {
@@ -485,14 +477,14 @@ export async function run(): Promise<void> {
         // Check if any changed file matches the dependencies
         dependencyChanged = dependencies.some((dep) => {
           // Direct file match
-          if (changedFilesList.includes(dep)) {
+          if (changedFiles.includes(dep)) {
             return true;
           }
 
           // Check if the dependency is a directory and any changed file is within it
           if (dep.endsWith('/') || isDirectory(dep)) {
             const depDir = dep.endsWith('/') ? dep : `${dep}/`;
-            return changedFilesList.some((changedFile) =>
+            return changedFiles.some((changedFile) =>
               changedFile.startsWith(depDir),
             );
           }
@@ -511,7 +503,7 @@ export async function run(): Promise<void> {
       promptFiles.length < 1 &&
       !configChanged &&
       !dependencyChanged &&
-      changedFilesList.length > 0 &&
+      changedFiles.length > 0 &&
       promptFilesGlobs.length > 0
     ) {
       // We have changed files info but no prompt files were modified
@@ -524,7 +516,7 @@ export async function run(): Promise<void> {
       core.info('Force run enabled - running evaluation regardless of changes');
     }
 
-    if (changedFilesList.length === 0) {
+    if (changedFiles.length === 0) {
       core.info(
         `Processing all matching prompt files: ${promptFiles.join(', ')}`,
       );
@@ -639,21 +631,7 @@ export async function run(): Promise<void> {
     // Action inputs (if provided) take precedence and override environment variables.
     const env = {
       ...process.env, // Includes cache settings and environment variable fallbacks
-      // Override with action inputs if provided (takes precedence over env vars)
-      ...(openaiApiKey ? { OPENAI_API_KEY: openaiApiKey } : {}),
-      ...(azureApiKey ? { AZURE_OPENAI_API_KEY: azureApiKey } : {}),
-      ...(anthropicApiKey ? { ANTHROPIC_API_KEY: anthropicApiKey } : {}),
-      ...(huggingfaceApiKey ? { HF_API_TOKEN: huggingfaceApiKey } : {}),
-      ...(awsAccessKeyId ? { AWS_ACCESS_KEY_ID: awsAccessKeyId } : {}),
-      ...(awsSecretAccessKey
-        ? { AWS_SECRET_ACCESS_KEY: awsSecretAccessKey }
-        : {}),
-      ...(replicateApiKey ? { REPLICATE_API_KEY: replicateApiKey } : {}),
-      ...(palmApiKey ? { PALM_API_KEY: palmApiKey } : {}),
-      ...(vertexApiKey ? { VERTEX_API_KEY: vertexApiKey } : {}),
-      ...(cohereApiKey ? { COHERE_API_KEY: cohereApiKey } : {}),
-      ...(mistralApiKey ? { MISTRAL_API_KEY: mistralApiKey } : {}),
-      ...(groqApiKey ? { GROQ_API_KEY: groqApiKey } : {}),
+      ...providerOverrides,
       ...(process.env.PROMPTFOO_FAILED_TEST_EXIT_CODE
         ? { PROMPTFOO_FAILED_TEST_EXIT_CODE: failedTestExitCode.toString() }
         : {}),
@@ -662,15 +640,24 @@ export async function run(): Promise<void> {
     // Promptfoo exits non-zero when any test fails — we want to post PR comments
     // and evaluate thresholds before deciding whether to fail the action.
     // See: https://github.com/promptfoo/promptfoo-action/issues/786
+    // Keep npm's project configuration and executable search in the action
+    // directory. The launcher sets the evaluation cwd after npm has resolved
+    // the requested package.
+    const actionDirectory = path.resolve(__dirname, '..');
     const exitCode = await exec.exec(
       'npx',
       [
         '--prefix',
-        path.resolve(__dirname, '..'),
+        actionDirectory,
+        '--package',
         `promptfoo@${version}`,
+        '--',
+        process.execPath,
+        path.join(actionDirectory, 'run-promptfoo.cjs'),
+        workingDirectory,
         ...promptfooArgs,
       ],
-      { env, cwd: workingDirectory, ignoreReturnCode: true },
+      { env, cwd: actionDirectory, ignoreReturnCode: true },
     );
 
     // Promptfoo uses specific exit codes:
@@ -799,14 +786,16 @@ export async function run(): Promise<void> {
       output.results.stats,
     );
 
+    const { successes, failures, errors = 0 } = output.results.stats;
+
     // Comment on PR or output results
     if (isPullRequest && pullRequestNumber && !disableComment) {
       const modifiedFiles = promptFiles.join(', ');
       let body = `⚠️ LLM prompt was modified in these files: ${modifiedFiles}
 
-| Success | Failure |
-|---------|---------|
-| ${output.results.stats.successes}      | ${output.results.stats.failures}       |
+| Success | Failure | Error |
+|---------|---------|-------|
+| ${successes} | ${failures} | ${errors} |
 
 `;
       if (repeatCheckResult) {
@@ -833,8 +822,9 @@ export async function run(): Promise<void> {
             { data: 'Metric', header: true },
             { data: 'Count', header: true },
           ],
-          ['Success', output.results.stats.successes.toString()],
-          ['Failure', output.results.stats.failures.toString()],
+          ['Success', successes.toString()],
+          ['Failure', failures.toString()],
+          ['Error', errors.toString()],
         ]);
 
       if (promptFiles.length > 0) {
@@ -857,8 +847,9 @@ export async function run(): Promise<void> {
 
       // Also output to console
       core.info('=== Promptfoo Evaluation Results ===');
-      core.info(`Success: ${output.results.stats.successes}`);
-      core.info(`Failure: ${output.results.stats.failures}`);
+      core.info(`Success: ${successes}`);
+      core.info(`Failure: ${failures}`);
+      core.info(`Error: ${errors}`);
       if (output.shareableUrl) {
         core.info(`View results: ${output.shareableUrl}`);
       }

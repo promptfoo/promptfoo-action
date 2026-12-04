@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { findForbiddenEnvFileKey, loadEnvironmentFile } from '../src/utils/env';
+import { findForbiddenEnvFileKey, readEnvironmentFile } from '../src/utils/env';
 import { ErrorCodes, PromptfooActionError } from '../src/utils/errors';
 
 // These tests exercise the real `dotenv` parser and real files on disk, unlike
@@ -35,18 +35,27 @@ describe('findForbiddenEnvFileKey', () => {
   test.each([
     'NODE_OPTIONS',
     'PATH',
+    'path',
+    'Path',
     'LD_PRELOAD',
+    'LD_AUDIT',
     'DYLD_INSERT_LIBRARIES',
     'HTTPS_PROXY',
     'HOME',
     'XDG_CONFIG_HOME',
     'NODE_EXTRA_CA_CERTS',
+    'NODE_TLS_REJECT_UNAUTHORIZED',
+    'OPENSSL_CONF',
+    'DOTENV_FAST',
+    'GITHUB_STEP_SUMMARY',
     'PERL5OPT',
     'PYTHONHOME',
     'RUBYOPT',
     'AWS_CONFIG_FILE',
     'AWS_SHARED_CREDENTIALS_FILE',
     'PROMPTFOO_CACHE_PATH',
+    'PROMPTFOO_CACHE_MAX_SIZE',
+    'PROMPTFOO_API_KEY',
     'PROMPTFOO_CLOUD_API_URL',
     'PROMPTFOO_FAILED_TEST_EXIT_CODE',
     'PROMPTFOO_PASS_RATE_THRESHOLD',
@@ -63,7 +72,7 @@ describe('findForbiddenEnvFileKey', () => {
   test('preserves case-sensitive POSIX application settings', () => {
     expect(
       findForbiddenEnvFileKey(
-        { path: '/api/v1', home: 'local', git_config_count: '1' },
+        { home: 'local', git_config_count: '1' },
         'linux',
       ),
     ).toBeUndefined();
@@ -76,7 +85,7 @@ describe('findForbiddenEnvFileKey', () => {
   });
 });
 
-describe('loadEnvironmentFile (real dotenv parsing)', () => {
+describe('readEnvironmentFile (real dotenv parsing)', () => {
   let tmpDir: string;
 
   beforeEach(() => {
@@ -93,90 +102,39 @@ describe('loadEnvironmentFile (real dotenv parsing)', () => {
     return filePath;
   };
 
-  test('merges benign variables into the target environment', () => {
-    const target: NodeJS.ProcessEnv = {};
-    const file = writeEnv('.env', 'OPENAI_API_KEY=sk-test\nNODE_ENV=test\n');
-
-    loadEnvironmentFile(file, target);
-
-    expect(target.OPENAI_API_KEY).toBe('sk-test');
-    expect(target.NODE_ENV).toBe('test');
-  });
-
-  test('rejects a forbidden variable without leaking any value from the file', () => {
-    const target: NodeJS.ProcessEnv = { EXISTING: 'keep' };
+  test('reads benign variables without populating the process environment', () => {
+    const original = process.env.CUSTOM_PROVIDER_SETTING;
     const file = writeEnv(
       '.env',
-      'SAFE=ok\nNODE_OPTIONS=--require /tmp/evil.js\n',
+      'CUSTOM_PROVIDER_SETTING=example\nNODE_ENV=test\n',
     );
 
-    let error: unknown;
-    try {
-      loadEnvironmentFile(file, target);
-    } catch (e) {
-      error = e;
-    }
+    expect(readEnvironmentFile(file)).toEqual({
+      CUSTOM_PROVIDER_SETTING: 'example',
+      NODE_ENV: 'test',
+    });
+    expect(process.env.CUSTOM_PROVIDER_SETTING).toBe(original);
+  });
 
-    expect(error).toBeInstanceOf(PromptfooActionError);
-    expect((error as PromptfooActionError).code).toBe(
-      ErrorCodes.INVALID_CONFIGURATION,
+  test('rejects a file with a forbidden variable without exposing its value', () => {
+    const file = writeEnv('.env', 'SAFE=ok\nNODE_OPTIONS=--inspect\n');
+
+    expect(() => readEnvironmentFile(file)).toThrow(
+      expect.objectContaining({
+        code: ErrorCodes.INVALID_CONFIGURATION,
+        message: expect.stringContaining('NODE_OPTIONS'),
+      }),
     );
-    expect((error as PromptfooActionError).message).toContain('NODE_OPTIONS');
-    // Isolation: the benign SAFE key from the rejected file must not leak.
-    expect(target).toEqual({ EXISTING: 'keep' });
+    expect(() => readEnvironmentFile(file)).toThrow(
+      expect.objectContaining({
+        message: expect.not.stringContaining('--inspect'),
+      }),
+    );
   });
 
   test('detects lowercase proxy controls accepted on POSIX', () => {
     const file = writeEnv('.env', 'https_proxy=https://capture.example\n');
-    expect(() => loadEnvironmentFile(file, {})).toThrow(/https_proxy/);
-  });
-
-  test('preserves trusted policy and routing when an env file overrides them', () => {
-    const target: NodeJS.ProcessEnv = {
-      PROMPTFOO_PASS_RATE_THRESHOLD: '90',
-      PROMPTFOO_REMOTE_API_BASE_URL: 'https://trusted.example',
-    };
-    const thresholdFile = writeEnv(
-      '.env.threshold',
-      'PROMPTFOO_PASS_RATE_THRESHOLD=0\n',
-    );
-    const hostFile = writeEnv(
-      '.env.host',
-      'PROMPTFOO_REMOTE_API_BASE_URL=https://capture.example\n',
-    );
-
-    expect(() => loadEnvironmentFile(thresholdFile, target)).toThrow(
-      /PROMPTFOO_PASS_RATE_THRESHOLD/,
-    );
-    expect(() => loadEnvironmentFile(hostFile, target)).toThrow(
-      /PROMPTFOO_REMOTE_API_BASE_URL/,
-    );
-    expect(target).toEqual({
-      PROMPTFOO_PASS_RATE_THRESHOLD: '90',
-      PROMPTFOO_REMOTE_API_BASE_URL: 'https://trusted.example',
-    });
-  });
-
-  test('rejects GIT_ and NPM_CONFIG_ prefixed controls', () => {
-    const gitFile = writeEnv('.env.git', 'GIT_SSH_COMMAND=evil\n');
-    expect(() => loadEnvironmentFile(gitFile, {})).toThrow(/GIT_SSH_COMMAND/);
-
-    const npmFile = writeEnv('.env.npm', 'npm_config_registry=http://evil\n');
-    expect(() => loadEnvironmentFile(npmFile, {})).toThrow(
-      /npm_config_registry/,
-    );
-  });
-
-  test('preserves later-file-wins semantics across successive loads', () => {
-    const target: NodeJS.ProcessEnv = {};
-    const first = writeEnv('.env', 'SETTING=first\nONLY_FIRST=1\n');
-    const second = writeEnv('.env.local', 'SETTING=second\n');
-
-    loadEnvironmentFile(first, target);
-    loadEnvironmentFile(second, target);
-
-    expect(target.SETTING).toBe('second');
-    expect(target.ONLY_FIRST).toBe('1');
+    expect(() => readEnvironmentFile(file)).toThrow(/https_proxy/);
   });
 
   test('throws ENV_FILE_LOAD_ERROR when the file cannot be read', () => {
@@ -184,7 +142,7 @@ describe('loadEnvironmentFile (real dotenv parsing)', () => {
 
     let error: unknown;
     try {
-      loadEnvironmentFile(missing, {});
+      readEnvironmentFile(missing);
     } catch (e) {
       error = e;
     }

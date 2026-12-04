@@ -46,7 +46,7 @@ const { mockGitInterface } = vi.hoisted(() => ({
     }),
     revparse: vi.fn(() => Promise.resolve('mock-commit-hash\n')),
     diff: vi.fn(() =>
-      Promise.resolve('prompts/prompt1.txt\npromptfooconfig.yaml'),
+      Promise.resolve('prompts/prompt1.txt\0promptfooconfig.yaml\0'),
     ),
   },
 }));
@@ -163,7 +163,7 @@ function setupCommonMocks(): MockOctokit {
   mockGitInterface.diff.mockClear();
   mockGitInterface.revparse.mockResolvedValue('mock-commit-hash\n');
   mockGitInterface.diff.mockResolvedValue(
-    'prompts/prompt1.txt\npromptfooconfig.yaml',
+    'prompts/prompt1.txt\0promptfooconfig.yaml\0',
   );
   mockCache.cleanupOldCache.mockResolvedValue(0);
   mockCache.createCacheManifest.mockResolvedValue();
@@ -306,6 +306,50 @@ describe('GitHub Action Main', () => {
       });
     });
 
+    test('passes a changed prompt from the second page of PR files to the evaluator', async () => {
+      const baseUrl = 'https://api.github.invalid';
+      const filesPath =
+        '/repos/test-owner/test-repo/pulls/123/files?per_page=100';
+      const secondPage = `${filesPath}&page=2`;
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json([{ filename: 'README.md' }], {
+            headers: { link: `<${baseUrl}${secondPage}>; rel="next"` },
+          }),
+        )
+        .mockResolvedValueOnce(
+          Response.json([{ filename: 'prompts/changed.txt' }]),
+        );
+      // Use the installed Octokit client so it follows the Link header.
+      const { getOctokit }: typeof github = await import(
+        import.meta.resolve('@actions/github')
+      );
+      mockGithub.getOctokit.mockReturnValue(
+        getOctokit('test-token', { baseUrl, request: { fetch } }),
+      );
+      mockCore.getBooleanInput.mockImplementation(
+        (name) => name === 'disable-comment',
+      );
+      mockGlob.sync.mockReturnValue([
+        'prompts/changed.txt',
+        'prompts/unchanged.txt',
+      ]);
+
+      await run();
+
+      const args = mockExec.exec.mock.calls[0]?.[1];
+      expect(args).toEqual(
+        expect.arrayContaining(['--prompts', 'prompts/changed.txt']),
+      );
+      expect(args).not.toContain('prompts/unchanged.txt');
+      expect(mockCore.setFailed).not.toHaveBeenCalled();
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+        `${baseUrl}${filesPath}`,
+        `${baseUrl}${secondPage}`,
+      ]);
+    });
+
     test('should skip evaluation when no relevant files change', async () => {
       mockOctokit.paginate.mockResolvedValue([
         { filename: 'README.md' },
@@ -418,17 +462,23 @@ describe('GitHub Action Main', () => {
 
       await run();
 
-      expect(mockExec.exec).toHaveBeenCalledWith(
-        'npx',
-        expect.arrayContaining([
-          'promptfoo@latest',
-          'eval',
-          '--prompts',
-          'prompts/prompt1.txt',
-        ]),
-        expect.objectContaining({
-          cwd: path.join(process.cwd(), 'evals'),
-        }),
+      const actionDirectory = path.resolve(__dirname, '..');
+      const [command, args, options] = mockExec.exec.mock.calls[0];
+      expect(command).toBe('npx');
+      expect(options?.cwd).toBe(actionDirectory);
+      expect(args?.slice(0, 9)).toEqual([
+        '--prefix',
+        actionDirectory,
+        '--package',
+        'promptfoo@latest',
+        '--',
+        process.execPath,
+        path.join(actionDirectory, 'run-promptfoo.cjs'),
+        path.join(process.cwd(), 'evals'),
+        'eval',
+      ]);
+      expect(args).toEqual(
+        expect.arrayContaining(['--prompts', 'prompts/prompt1.txt']),
       );
       expect(mockConfig.extractFileDependencies).toHaveBeenCalledWith(
         path.join(process.cwd(), 'evals', 'promptfooconfig.yaml'),
@@ -451,13 +501,12 @@ describe('GitHub Action Main', () => {
         'npx',
         expect.arrayContaining([
           'promptfoo@latest',
+          path.join(process.cwd(), 'evals'),
           'eval',
           '--prompts',
           'prompts/prompt1.txt',
         ]),
-        expect.objectContaining({
-          cwd: path.join(process.cwd(), 'evals'),
-        }),
+        expect.any(Object),
       );
     });
 
@@ -534,89 +583,37 @@ describe('GitHub Action Main', () => {
       }
     });
 
-    test('should load environment files when specified', async () => {
-      mockCore.getInput.mockImplementation((name: string) => {
-        const inputs: Record<string, string> = {
-          'github-token': 'mock-github-token',
-          config: 'promptfooconfig.yaml',
-          prompts: 'prompts/*.txt',
-          'env-files': '.env,.env.local',
-        };
-        return inputs[name] || '';
+    test('should load environment files quietly in precedence order', async () => {
+      withInputs({
+        'working-directory': 'evals',
+        'env-files': '.env, .env.local',
       });
-
-      mockFs.existsSync.mockImplementation((filePath: fs.PathLike) => {
-        const pathStr = filePath.toString();
-        return pathStr.includes('.env');
-      });
-
+      mockFs.existsSync.mockReturnValue(true);
       const dotenv = await import('dotenv');
-      (dotenv.config as Mock).mockReturnValue({ error: null });
+      vi.mocked(dotenv.config).mockReturnValue({ parsed: {} });
 
       await run();
 
-      expect(mockCore.info).toHaveBeenCalledWith(
-        expect.stringContaining('Loading environment variables from'),
-      );
-    });
-
-    test.each([
-      'NODE_OPTIONS',
-      'PATH',
-      'NPM_CONFIG_USERCONFIG',
-      'npm_config_script_shell',
-      'LD_PRELOAD',
-      'DYLD_INSERT_LIBRARIES',
-      'HTTPS_PROXY',
-      'HOME',
-      'USERPROFILE',
-      'XDG_CONFIG_HOME',
-      'APPDATA',
-      'LOCALAPPDATA',
-      'GIT_SSH_COMMAND',
-      'GIT_CONFIG_COUNT',
-      'RUBYOPT',
-      'PYTHONHOME',
-      'AWS_CONFIG_FILE',
-      'AWS_SHARED_CREDENTIALS_FILE',
-      'PROMPTFOO_CACHE_PATH',
-      'PROMPTFOO_CLOUD_API_URL',
-      'PROMPTFOO_FAILED_TEST_EXIT_CODE',
-      'PROMPTFOO_PASS_RATE_THRESHOLD',
-      'PROMPTFOO_REMOTE_API_BASE_URL',
-    ])(
-      'should reject process startup variable %s from environment files',
-      async (variableName) => {
-        withInputs({ 'env-files': '.env' });
-        mockFs.existsSync.mockReturnValue(true);
-
-        const dotenv = await import('dotenv');
-        const originalValue = process.env[variableName];
-        (dotenv.config as Mock).mockImplementation(
-          (options?: { processEnv?: Record<string, string> }) => {
-            const parsed = { [variableName]: 'attacker-controlled' };
-            Object.assign(options?.processEnv ?? process.env, parsed);
-            return { parsed };
+      const directory = path.join(process.cwd(), 'evals');
+      expect(vi.mocked(dotenv.config).mock.calls).toEqual([
+        [
+          {
+            path: path.join(directory, '.env'),
+            override: true,
+            processEnv: {},
+            quiet: true,
           },
-        );
-
-        try {
-          await run();
-
-          expect(mockCore.setFailed).toHaveBeenCalledWith(
-            expect.stringContaining(variableName),
-          );
-          expect(mockExec.exec).not.toHaveBeenCalled();
-          expect(process.env[variableName]).toBe(originalValue);
-        } finally {
-          if (originalValue === undefined) {
-            delete process.env[variableName];
-          } else {
-            process.env[variableName] = originalValue;
-          }
-        }
-      },
-    );
+        ],
+        [
+          {
+            path: path.join(directory, '.env.local'),
+            override: true,
+            processEnv: {},
+            quiet: true,
+          },
+        ],
+      ]);
+    });
 
     test('should reject repository auth routing before validating trusted credentials', async () => {
       withInputs({ 'env-files': '.env' });
@@ -643,62 +640,20 @@ describe('GitHub Action Main', () => {
       expect(mockExec.exec).not.toHaveBeenCalled();
     });
 
-    test('should resolve npm configuration from the trusted action directory', async () => {
-      await run();
-
-      const args = mockExec.exec.mock.calls[0][1] as string[];
-      expect(args.slice(0, 2)).toEqual([
-        '--prefix',
-        path.resolve(__dirname, '..'),
-      ]);
-    });
-
-    test('should preserve later-file-wins behavior for application variables', async () => {
+    test('should leave the environment untouched when a later file is rejected', async () => {
       withInputs({ 'env-files': '.env,.env.local' });
       mockFs.existsSync.mockReturnValue(true);
+      vi.stubEnv('CUSTOM_PROVIDER_SETTING', 'trusted');
+      vi.stubEnv('NODE_OPTIONS', undefined);
 
       const dotenv = await import('dotenv');
-      (dotenv.config as Mock).mockImplementation(
-        (options?: { path?: string; processEnv?: Record<string, string> }) => {
-          const parsed = options?.path?.endsWith('.env.local')
-            ? { CUSTOM_PROVIDER_SETTING: 'second', NODE_ENV: 'test' }
-            : { CUSTOM_PROVIDER_SETTING: 'first' };
-          Object.assign(options?.processEnv ?? process.env, parsed);
-          return { parsed };
-        },
-      );
-
-      try {
-        await run();
-
-        const execOptions = mockExec.exec.mock.calls[0][2];
-        expect(execOptions?.env).toEqual(
-          expect.objectContaining({
-            CUSTOM_PROVIDER_SETTING: 'second',
-            NODE_ENV: 'test',
-          }),
-        );
-      } finally {
-        delete process.env.CUSTOM_PROVIDER_SETTING;
-        delete process.env.NODE_ENV;
-      }
-    });
-
-    test('should reject a forbidden variable introduced by a later env file', async () => {
-      withInputs({ 'env-files': '.env,.env.local' });
-      mockFs.existsSync.mockReturnValue(true);
-
-      const dotenv = await import('dotenv');
-      const originalNodeOptions = process.env.NODE_OPTIONS;
-      (dotenv.config as Mock).mockImplementation(
-        (options?: { path?: string; processEnv?: Record<string, string> }) => {
-          const parsed = options?.path?.endsWith('.env.local')
-            ? { NODE_OPTIONS: '--require /tmp/evil.js' }
-            : { CUSTOM_PROVIDER_SETTING: 'first' };
-          Object.assign(options?.processEnv ?? process.env, parsed);
-          return { parsed };
-        },
-      );
+      vi.mocked(dotenv.config).mockImplementation((options) => {
+        const parsed = options?.path?.toString().endsWith('.env.local')
+          ? { NODE_OPTIONS: '--inspect' }
+          : { CUSTOM_PROVIDER_SETTING: 'first' };
+        Object.assign(options?.processEnv ?? process.env, parsed);
+        return { parsed };
+      });
 
       try {
         await run();
@@ -707,14 +662,10 @@ describe('GitHub Action Main', () => {
           expect.stringContaining('NODE_OPTIONS'),
         );
         expect(mockExec.exec).not.toHaveBeenCalled();
-        expect(process.env.NODE_OPTIONS).toBe(originalNodeOptions);
+        expect(process.env.CUSTOM_PROVIDER_SETTING).toBe('trusted');
+        expect(process.env.NODE_OPTIONS).toBeUndefined();
       } finally {
-        delete process.env.CUSTOM_PROVIDER_SETTING;
-        if (originalNodeOptions === undefined) {
-          delete process.env.NODE_OPTIONS;
-        } else {
-          process.env.NODE_OPTIONS = originalNodeOptions;
-        }
+        vi.unstubAllEnvs();
       }
     });
 
@@ -777,6 +728,7 @@ describe('GitHub Action Main', () => {
       if (diffCalls.length > 0) {
         expect(diffCalls[0][0]).toEqual([
           '--name-only',
+          '-z',
           'a'.repeat(40),
           'b'.repeat(40),
           '--',
@@ -848,6 +800,7 @@ describe('GitHub Action Main', () => {
 
       expect(mockGitInterface.diff).toHaveBeenCalledWith([
         '--name-only',
+        '-z',
         'a'.repeat(40),
         'b'.repeat(40),
         '--',
@@ -1040,6 +993,7 @@ describe('GitHub Action Main', () => {
       if (diffCalls.length > 0) {
         expect(diffCalls[0][0]).toEqual([
           '--name-only',
+          '-z',
           'feature-branch',
           'HEAD',
           '--',
@@ -1488,6 +1442,22 @@ describe('GitHub Action Main', () => {
       const commentBody =
         mockOctokit.rest.issues.createComment.mock.calls[0][0].body;
       expect(commentBody).toContain('View eval results in CI console');
+      expect(commentBody).toContain('| 1 | 0 | 0 |');
+    });
+
+    test('should include execution errors separately from assertion failures in PR comments', async () => {
+      mockFs.readFileSync.mockReturnValue(
+        JSON.stringify({
+          results: { stats: { successes: 2, failures: 1, errors: 3 } },
+        }),
+      );
+
+      await run();
+
+      const commentBody =
+        mockOctokit.rest.issues.createComment.mock.calls[0][0].body;
+      expect(commentBody).toContain('| Success | Failure | Error |');
+      expect(commentBody).toContain('| 2 | 1 | 3 |');
     });
 
     test('should write repeat results to a non-PR workflow summary', async () => {
@@ -1521,7 +1491,7 @@ describe('GitHub Action Main', () => {
                 description: 'Test A',
               },
             ],
-            stats: { successes: 1, failures: 1 },
+            stats: { successes: 1, failures: 0, errors: 1 },
           },
         }),
       );
@@ -1538,6 +1508,10 @@ describe('GitHub Action Main', () => {
       expect(mockCore.summary.addRaw).toHaveBeenCalledWith(
         'View eval results in CI console',
       );
+      expect(mockCore.summary.addTable).toHaveBeenCalledWith(
+        expect.arrayContaining([['Error', '1']]),
+      );
+      expect(mockCore.info).toHaveBeenCalledWith('Error: 1');
       expect(mockCore.summary.write).toHaveBeenCalled();
     });
 
@@ -1690,6 +1664,7 @@ describe('GitHub Action Main', () => {
 
       expect(mockGitInterface.diff).toHaveBeenCalledWith([
         '--name-only',
+        '-z',
         'feature/JIRA-123_update-deps',
         'HEAD',
         '--',

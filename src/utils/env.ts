@@ -1,43 +1,35 @@
 import * as dotenv from 'dotenv';
 import { ErrorCodes, PromptfooActionError } from './errors';
 
-// Process-control variables that let a repository-controlled env file run code
-// in, or redirect the trust of, the action's own process (`npx`/node, `git`) or
-// any interpreter promptfoo later spawns — before the reviewed config is graded.
-// Kept as an explicit, alphabetized blocklist so additions are easy to audit.
-//
-// Interpreter *option/relocation* controls (PERL5OPT, PYTHON{HOME,EXECUTABLE,
-// STARTUP}, RUBYOPT) are rejected because they inject code with no legitimate
-// reason to live in an application env file. Module *search-path* controls
-// (PYTHONPATH, RUBYLIB, PERL5LIB) are intentionally NOT rejected: real
-// promptfoo python/ruby providers rely on them, and pointing them at repo code
-// grants nothing beyond what such a provider already runs during evaluation.
+// Protect the action's runner, auth, cache, and result policy, as well as
+// startup controls for npm, Git, and the interpreters used during evaluation.
 const FORBIDDEN_ENV_FILE_KEYS = new Set([
-  'ALL_PROXY',
   'APPDATA',
   'AWS_CONFIG_FILE',
   'AWS_SHARED_CREDENTIALS_FILE',
   'BASH_ENV',
+  'CI',
   'COMSPEC',
-  'DYLD_FRAMEWORK_PATH',
-  'DYLD_INSERT_LIBRARIES',
-  'DYLD_LIBRARY_PATH',
   'ENV',
   'HOME',
-  'HTTP_PROXY',
-  'HTTPS_PROXY',
-  'LD_LIBRARY_PATH',
-  'LD_PRELOAD',
   'LOCALAPPDATA',
+  'NODE_COMPILE_CACHE',
+  'NODE_DEBUG',
+  'NODE_DEBUG_NATIVE',
   'NODE_EXTRA_CA_CERTS',
   'NODE_OPTIONS',
   'NODE_PATH',
-  'NO_PROXY',
-  'PATH',
+  'NODE_PRESERVE_SYMLINKS',
+  'NODE_REDIRECT_WARNINGS',
+  'NODE_TLS_REJECT_UNAUTHORIZED',
+  'NODE_USE_ENV_PROXY',
+  'NODE_USE_SYSTEM_CA',
+  'NODE_V8_COVERAGE',
   'PATHEXT',
   'PERL5OPT',
-  'PROMPTFOO_CACHE_PATH',
+  'PROMPTFOO_API_KEY',
   'PROMPTFOO_CLOUD_API_URL',
+  'PROMPTFOO_CONFIG_DIR',
   'PROMPTFOO_FAILED_TEST_EXIT_CODE',
   'PROMPTFOO_PASS_RATE_THRESHOLD',
   'PROMPTFOO_REMOTE_API_BASE_URL',
@@ -52,16 +44,26 @@ const FORBIDDEN_ENV_FILE_KEYS = new Set([
   'XDG_CONFIG_HOME',
 ]);
 
-// `GIT_` covers git process controls (GIT_SSH_COMMAND, GIT_EXTERNAL_DIFF,
-// GIT_PROXY_COMMAND, GIT_CONFIG_COUNT/KEY_n/VALUE_n, ...). The action shells out
-// to `git` via simple-git after loading these files, and that child inherits
-// process.env, so git controls belong in the same trust boundary as Node/npm.
-const FORBIDDEN_ENV_FILE_PREFIXES = ['GIT_', 'NPM_CONFIG_'];
-const CASE_INSENSITIVE_PROXY_KEYS = new Set([
+const FORBIDDEN_ENV_FILE_PREFIXES = [
+  'ACTIONS_',
+  'DOTENV_',
+  'DYLD_',
+  'GITHUB_',
+  'GIT_',
+  'LD_',
+  'OPENSSL_',
+  'PROMPTFOO_CACHE_',
+  'RUNNER_',
+];
+
+// npm merges all case variants of PATH even on POSIX. Proxy consumers also
+// accept lowercase aliases, and npm treats npm_config_* case-insensitively.
+const CASE_INSENSITIVE_KEYS = new Set([
   'ALL_PROXY',
   'HTTP_PROXY',
   'HTTPS_PROXY',
   'NO_PROXY',
+  'PATH',
 ]);
 
 export function findForbiddenEnvFileKey(
@@ -70,12 +72,13 @@ export function findForbiddenEnvFileKey(
 ): string | undefined {
   return Object.keys(environment).find((key) => {
     const upperCaseKey = key.toUpperCase();
-    const normalizedKey =
-      platform === 'win32' ||
-      CASE_INSENSITIVE_PROXY_KEYS.has(upperCaseKey) ||
+    if (
+      CASE_INSENSITIVE_KEYS.has(upperCaseKey) ||
       upperCaseKey.startsWith('NPM_CONFIG_')
-        ? upperCaseKey
-        : key;
+    ) {
+      return true;
+    }
+    const normalizedKey = platform === 'win32' ? upperCaseKey : key;
     return (
       FORBIDDEN_ENV_FILE_KEYS.has(normalizedKey) ||
       FORBIDDEN_ENV_FILE_PREFIXES.some((prefix) =>
@@ -85,13 +88,12 @@ export function findForbiddenEnvFileKey(
   });
 }
 
-export function loadEnvironmentFile(
+export function readEnvironmentFile(
   envFilePath: string,
-  targetEnvironment: NodeJS.ProcessEnv = process.env,
-): void {
+): Record<string, string> {
   // Parse into an isolated object so untrusted values cannot affect this action
   // or a child process before they have passed the process-control check.
-  const fileEnvironment: Record<string, string> = {};
+  const fileEnvironment: Record<string, string> = Object.create(null);
   const result = dotenv.config({
     path: envFilePath,
     override: true,
@@ -116,12 +118,5 @@ export function loadEnvironmentFile(
     );
   }
 
-  // Merge into the shared environment (process.env by default) only after the
-  // file has fully passed the process-control check. This is deliberate: the
-  // action and its child both read process.env, while the final child
-  // environment legitimately inherits trusted runner controls such as PATH.
-  // Preserves the documented later-file-wins ordering for application values.
-  for (const [key, value] of Object.entries(fileEnvironment)) {
-    targetEnvironment[key] = value;
-  }
+  return fileEnvironment;
 }
