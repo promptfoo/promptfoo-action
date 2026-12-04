@@ -39,6 +39,15 @@ function toRepositoryPath(filePath: string): string {
   return filePath.split(path.sep).join('/');
 }
 
+function isOutside(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return (
+    relative === '..' ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  );
+}
+
 /**
  * Conservatively validates user-controlled git revisions before passing them to
  * git. This action accepts only the revision forms it documents for manual
@@ -373,7 +382,10 @@ export async function run(): Promise<void> {
           `GitHub only returns the first ${GITHUB_PULL_REQUEST_FILES_LIMIT} files changed in a pull request. Processing all matching prompt files to avoid missing changes.`,
         );
       } else {
-        changedFiles = pullRequestFiles.map((file) => file.filename);
+        changedFiles = pullRequestFiles.flatMap(
+          ({ filename, previous_filename }) =>
+            previous_filename ? [filename, previous_filename] : [filename],
+        );
       }
     } else if (event === 'workflow_dispatch') {
       core.info('Running in workflow_dispatch mode');
@@ -443,41 +455,8 @@ export async function run(): Promise<void> {
       );
     }
 
-    // Resolve glob patterns to file paths
-    const promptFiles: string[] = [];
-
-    for (const globPattern of promptFilesGlobs) {
-      const matches = glob.sync(globPattern, {
-        cwd: workingDirectory,
-        nodir: true,
-      });
-
-      if (changedFiles.length > 0) {
-        // Filter to only changed files
-        const changedMatches = matches.filter((file) => {
-          const repositoryFile = toRepositoryPath(
-            path.relative(workspaceRoot, path.resolve(workingDirectory, file)),
-          );
-          return (
-            repositoryFile !== configRepositoryPath &&
-            changedFiles.includes(repositoryFile)
-          );
-        });
-        promptFiles.push(...changedMatches);
-      } else {
-        // No changed files info available, include all matches
-        const allMatches = matches.filter((file) => {
-          const repositoryFile = toRepositoryPath(
-            path.relative(workspaceRoot, path.resolve(workingDirectory, file)),
-          );
-          return repositoryFile !== configRepositoryPath;
-        });
-        promptFiles.push(...allMatches);
-      }
-    }
-
-    const configChanged =
-      changedFiles.length > 0 && changedFiles.includes(configRepositoryPath);
+    const changedFileSet = new Set(changedFiles);
+    const configChanged = changedFileSet.has(configRepositoryPath);
 
     // Extract dependencies from config file
     let dependencyChanged = false;
@@ -492,7 +471,7 @@ export async function run(): Promise<void> {
         // Check if any changed file matches the dependencies
         dependencyChanged = dependencies.some((dep) => {
           // Direct file match
-          if (changedFiles.includes(dep)) {
+          if (dep === './' || changedFileSet.has(dep)) {
             return true;
           }
 
@@ -513,18 +492,69 @@ export async function run(): Promise<void> {
       }
     }
 
+    const runAllPrompts =
+      changedFiles.length === 0 || configChanged || dependencyChanged;
+    const matchedPrompts = new Map<string, string>();
+    for (const pattern of promptFilesGlobs) {
+      for (const file of glob.sync(pattern, {
+        cwd: workingDirectory,
+        nodir: true,
+      })) {
+        const repositoryFile = toRepositoryPath(
+          path.relative(workspaceRoot, path.resolve(workingDirectory, file)),
+        );
+        if (
+          repositoryFile !== configRepositoryPath &&
+          (runAllPrompts || changedFileSet.has(repositoryFile)) &&
+          !matchedPrompts.has(repositoryFile)
+        ) {
+          matchedPrompts.set(repositoryFile, file);
+        }
+      }
+    }
+    const promptFiles = useConfigPrompts ? [] : [...matchedPrompts.values()];
+
     if (
       !forceRun &&
-      promptFiles.length < 1 &&
-      !configChanged &&
-      !dependencyChanged &&
-      changedFiles.length > 0 &&
+      matchedPrompts.size === 0 &&
+      !runAllPrompts &&
       promptFilesGlobs.length > 0
     ) {
       // We have changed files info but no prompt files were modified
       // Only skip if prompts were actually specified
       core.info('No LLM prompt, config files, or dependencies were modified.');
       return;
+    }
+
+    if (promptFiles.length > 0) {
+      const realWorkspace = fs.realpathSync(workspaceRoot);
+      for (const file of promptFiles) {
+        const absolute = path.resolve(workingDirectory, file);
+        const relative = toRepositoryPath(
+          path.relative(workingDirectory, absolute),
+        );
+        if (
+          /[\r\n]/.test(file) ||
+          /\.(?:[cm]?[jt]s|py|go|rb):/i.test(relative) ||
+          glob.hasMagic(absolute, { windowsPathsNoEscape: true })
+        ) {
+          throw new PromptfooActionError(
+            'A matched prompt filename can be interpreted as Promptfoo path syntax',
+            ErrorCodes.INVALID_CONFIGURATION,
+            'Use prompt filenames without line breaks, function selectors, or glob syntax.',
+          );
+        }
+        if (
+          isOutside(workspaceRoot, absolute) ||
+          isOutside(realWorkspace, fs.realpathSync(absolute))
+        ) {
+          throw new PromptfooActionError(
+            'Prompt files must stay within the repository workspace',
+            ErrorCodes.INVALID_CONFIGURATION,
+            'Configure prompt globs and symlinks that resolve inside the checkout.',
+          );
+        }
+      }
     }
 
     if (forceRun) {
@@ -572,8 +602,12 @@ export async function run(): Promise<void> {
       `output-${Date.now()}-${globalThis.crypto.randomUUID()}.json`,
     );
     let promptfooArgs = ['eval', '-c', configPath, '-o', outputFile];
-    if (!useConfigPrompts && promptFiles.length > 0) {
-      promptfooArgs = promptfooArgs.concat(['--prompts', ...promptFiles]);
+    if (promptFiles.length > 0) {
+      // Keep filenames that resemble flags or prompt schemes as file paths.
+      const promptArgs = promptFiles.map((file) =>
+        file.replace(/^(?=-|exec:|file:\/\/)/, './'),
+      );
+      promptfooArgs = promptfooArgs.concat(['--prompts', ...promptArgs]);
     }
     // Check if sharing is enabled and validate authentication upfront
     if (noShare) {
@@ -791,8 +825,12 @@ export async function run(): Promise<void> {
 
     // Comment on PR or output results
     if (isPullRequest && pullRequestNumber && !disableComment) {
-      const modifiedFiles = promptFiles.join(', ');
-      let body = `⚠️ LLM prompt was modified in these files: ${modifiedFiles}
+      const listedPrompts = promptFiles.slice(0, 10).join(', ');
+      const remainingPrompts = promptFiles.length - 10;
+      const promptDescription = promptFiles.length
+        ? `Evaluated LLM prompts in ${listedPrompts}${remainingPrompts > 0 ? ` and ${remainingPrompts} more` : ''}.`
+        : 'Evaluated the prompts defined in the Promptfoo config.';
+      let body = `${promptDescription}
 
 | Success | Failure | Error |
 |---------|---------|-------|

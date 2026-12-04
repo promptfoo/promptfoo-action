@@ -95,6 +95,7 @@ vi.mock('fs', async () => {
     readFileSync: vi.fn(),
     existsSync: vi.fn(),
     unlinkSync: vi.fn(),
+    realpathSync: vi.fn(),
     promises: {
       access: vi.fn(),
       writeFile: vi.fn(),
@@ -102,7 +103,8 @@ vi.mock('fs', async () => {
     },
   };
 });
-vi.mock('glob', () => ({
+vi.mock('glob', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('glob')>()),
   sync: vi.fn(),
 }));
 vi.mock('dotenv');
@@ -130,6 +132,7 @@ const mockFs = fs as unknown as {
   readFileSync: MockedFunction<typeof fs.readFileSync>;
   existsSync: MockedFunction<typeof fs.existsSync>;
   unlinkSync: MockedFunction<typeof fs.unlinkSync>;
+  realpathSync: MockedFunction<typeof fs.realpathSync>;
 };
 
 // Import glob after mocking to get the mocked version
@@ -233,6 +236,7 @@ function setupCommonMocks(): MockOctokit {
   });
 
   // Setup file system mocks
+  mockFs.realpathSync.mockImplementation((file) => String(file));
   mockFs.readFileSync.mockReturnValue(
     JSON.stringify({
       results: {
@@ -302,7 +306,9 @@ describe('GitHub Action Main', () => {
         owner: 'test-owner',
         repo: 'test-repo',
         issue_number: 123,
-        body: expect.stringContaining('LLM prompt was modified'),
+        body: expect.stringContaining(
+          'Evaluated LLM prompts in prompts/prompt1.txt.',
+        ),
       });
     });
 
@@ -661,6 +667,7 @@ describe('GitHub Action Main', () => {
       if (diffCalls.length > 0) {
         expect(diffCalls[0][0]).toEqual([
           '--name-only',
+          '--no-renames',
           '-z',
           'a'.repeat(40),
           'b'.repeat(40),
@@ -733,6 +740,7 @@ describe('GitHub Action Main', () => {
 
       expect(mockGitInterface.diff).toHaveBeenCalledWith([
         '--name-only',
+        '--no-renames',
         '-z',
         'a'.repeat(40),
         'b'.repeat(40),
@@ -926,6 +934,7 @@ describe('GitHub Action Main', () => {
       if (diffCalls.length > 0) {
         expect(diffCalls[0][0]).toEqual([
           '--name-only',
+          '--no-renames',
           '-z',
           'feature-branch',
           'HEAD',
@@ -962,6 +971,110 @@ describe('GitHub Action Main', () => {
         'Detected changes in config file dependencies',
       );
       expect(mockExec.exec).toHaveBeenCalled();
+    });
+
+    test.each(['tests/cases.yaml', './'])(
+      'evaluates all input prompts when a renamed source matches %s',
+      async (dependency) => {
+        mockOctokit.paginate.mockResolvedValue([
+          {
+            filename: 'archive/cases.yaml',
+            previous_filename: 'tests/cases.yaml',
+          },
+          { filename: 'prompts/changed.txt' },
+        ]);
+        mockGlob.sync.mockReturnValue([
+          'prompts/changed.txt',
+          'prompts/unchanged.txt',
+          './prompts/unchanged.txt',
+        ]);
+        mockConfig.extractFileDependencies.mockReturnValue([dependency]);
+
+        await run();
+
+        const args = mockExec.exec.mock.calls[0][1];
+        expect(
+          args?.slice(args.indexOf('--prompts'), args.indexOf('--no-share')),
+        ).toEqual([
+          '--prompts',
+          'prompts/changed.txt',
+          'prompts/unchanged.txt',
+        ]);
+        expect(mockOctokit.rest.issues.createComment).toHaveBeenCalledWith(
+          expect.objectContaining({
+            body: expect.stringContaining(
+              'Evaluated LLM prompts in prompts/changed.txt, prompts/unchanged.txt.',
+            ),
+          }),
+        );
+      },
+    );
+
+    test.each([
+      ['../outside.txt', '../outside.txt'],
+      ['prompts/link.txt', '../outside.txt'],
+      ['..', '..'],
+    ])(
+      'rejects an escaping prompt match %s during a dependency run',
+      async (match, target) => {
+        mockOctokit.paginate.mockResolvedValue([
+          { filename: 'tests/cases.yaml' },
+        ]);
+        mockConfig.extractFileDependencies.mockReturnValue([
+          'tests/cases.yaml',
+        ]);
+        mockGlob.sync.mockReturnValue([match]);
+        mockFs.realpathSync.mockImplementation((file) =>
+          file === process.cwd() ? String(file) : path.resolve(target),
+        );
+
+        await run();
+
+        expect(mockExec.exec).not.toHaveBeenCalled();
+        expect(mockCore.setFailed).toHaveBeenCalledWith(
+          expect.stringContaining(
+            'Prompt files must stay within the repository workspace',
+          ),
+        );
+      },
+    );
+
+    test.each(['prompt[12].txt', 'script.js:entry', 'prompt\nfile.txt'])(
+      'rejects a matched name that Promptfoo would reinterpret as syntax: %j',
+      async (file) => {
+        mockGlob.sync.mockReturnValue([file]);
+
+        await run();
+
+        expect(mockExec.exec).not.toHaveBeenCalled();
+        expect(mockCore.setFailed).toHaveBeenCalledWith(
+          expect.stringContaining('interpreted as Promptfoo path syntax'),
+        );
+      },
+    );
+
+    test('passes flag-like and scheme-like filenames as paths', async () => {
+      mockGlob.sync.mockReturnValue(['--share.txt', 'exec:prompt.txt']);
+
+      await run();
+
+      expect(mockExec.exec.mock.calls[0][1]).toEqual(
+        expect.arrayContaining(['./--share.txt', './exec:prompt.txt']),
+      );
+    });
+
+    test('summarizes long prompt lists in evaluation comments', async () => {
+      mockGlob.sync.mockReturnValue(
+        Array.from({ length: 12 }, (_, index) => `prompts/prompt-${index}.txt`),
+      );
+
+      await run();
+
+      expect(mockOctokit.rest.issues.createComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          body: expect.stringContaining('prompts/prompt-9.txt and 2 more.'),
+        }),
+      );
     });
 
     test('should run when a file inside a dependency directory changes', async () => {
@@ -1136,7 +1249,9 @@ describe('GitHub Action Main', () => {
         owner: 'test-owner',
         repo: 'test-repo',
         issue_number: 123,
-        body: expect.stringContaining('LLM prompt was modified'),
+        body: expect.stringContaining(
+          'Evaluated LLM prompts in prompts/prompt1.txt.',
+        ),
       });
 
       // Should still fail the action after posting the comment
@@ -1597,6 +1712,7 @@ describe('GitHub Action Main', () => {
 
       expect(mockGitInterface.diff).toHaveBeenCalledWith([
         '--name-only',
+        '--no-renames',
         '-z',
         'feature/JIRA-123_update-deps',
         'HEAD',
