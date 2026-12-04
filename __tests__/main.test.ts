@@ -46,7 +46,7 @@ const { mockGitInterface } = vi.hoisted(() => ({
     }),
     revparse: vi.fn(() => Promise.resolve('mock-commit-hash\n')),
     diff: vi.fn(() =>
-      Promise.resolve('prompts/prompt1.txt\npromptfooconfig.yaml'),
+      Promise.resolve('M\0prompts/prompt1.txt\0M\0promptfooconfig.yaml\0'),
     ),
   },
 }));
@@ -102,7 +102,8 @@ vi.mock('fs', async () => {
     },
   };
 });
-vi.mock('glob', () => ({
+vi.mock('glob', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('glob')>()),
   sync: vi.fn(),
 }));
 vi.mock('dotenv');
@@ -163,7 +164,7 @@ function setupCommonMocks(): MockOctokit {
   mockGitInterface.diff.mockClear();
   mockGitInterface.revparse.mockResolvedValue('mock-commit-hash\n');
   mockGitInterface.diff.mockResolvedValue(
-    'prompts/prompt1.txt\npromptfooconfig.yaml',
+    'M\0prompts/prompt1.txt\0M\0promptfooconfig.yaml\0',
   );
   mockCache.cleanupOldCache.mockResolvedValue(0);
   mockCache.createCacheManifest.mockResolvedValue();
@@ -302,8 +303,52 @@ describe('GitHub Action Main', () => {
         owner: 'test-owner',
         repo: 'test-repo',
         issue_number: 123,
-        body: expect.stringContaining('LLM prompt was modified'),
+        body: expect.stringContaining('LLM prompts were evaluated'),
       });
+    });
+
+    test('passes a changed prompt from the second page of PR files to the evaluator', async () => {
+      const baseUrl = 'https://api.github.invalid';
+      const filesPath =
+        '/repos/test-owner/test-repo/pulls/123/files?per_page=100';
+      const secondPage = `${filesPath}&page=2`;
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json([{ filename: 'README.md' }], {
+            headers: { link: `<${baseUrl}${secondPage}>; rel="next"` },
+          }),
+        )
+        .mockResolvedValueOnce(
+          Response.json([{ filename: 'prompts/changed.txt' }]),
+        );
+      // Use the installed Octokit client so it follows the Link header.
+      const { getOctokit }: typeof github = await import(
+        import.meta.resolve('@actions/github')
+      );
+      mockGithub.getOctokit.mockReturnValue(
+        getOctokit('test-token', { baseUrl, request: { fetch } }),
+      );
+      mockCore.getBooleanInput.mockImplementation(
+        (name) => name === 'disable-comment',
+      );
+      mockGlob.sync.mockReturnValue([
+        'prompts/changed.txt',
+        'prompts/unchanged.txt',
+      ]);
+
+      await run();
+
+      const args = mockExec.exec.mock.calls[0]?.[1];
+      expect(args).toEqual(
+        expect.arrayContaining(['--prompts', 'prompts/changed.txt']),
+      );
+      expect(args).not.toContain('prompts/unchanged.txt');
+      expect(mockCore.setFailed).not.toHaveBeenCalled();
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+        `${baseUrl}${filesPath}`,
+        `${baseUrl}${secondPage}`,
+      ]);
     });
 
     test('should skip evaluation when no relevant files change', async () => {
@@ -411,6 +456,132 @@ describe('GitHub Action Main', () => {
       expect(
         args.filter((arg) => arg === 'prompts/remaining.txt'),
       ).toHaveLength(1);
+    });
+
+    test('should deduplicate absolute and relative matches for the same prompt', async () => {
+      const relative = 'prompts/remaining.txt';
+      withInputs({ prompts: 'prompts/*.txt\nprompts/**' });
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'prompts/removed.txt', status: 'removed' },
+      ]);
+      mockGlob.sync
+        .mockReturnValueOnce([relative])
+        .mockReturnValueOnce([path.resolve(relative)]);
+
+      await run();
+
+      const args = mockExec.exec.mock.calls[0][1] as string[];
+      expect(args.filter((arg) => arg === relative)).toHaveLength(1);
+      expect(args).not.toContain(path.resolve(relative));
+    });
+
+    test.each(['pull_request', 'push', 'workflow_dispatch'])(
+      'should evaluate remaining prompts after a deletion on %s',
+      async (event) => {
+        const removed = 'prompts/café.txt';
+        Object.defineProperty(mockGithub.context, 'eventName', {
+          value: event,
+          configurable: true,
+        });
+        if (event !== 'pull_request') {
+          Object.defineProperty(mockGithub.context, 'payload', {
+            value:
+              event === 'push'
+                ? { before: 'a'.repeat(40), after: 'b'.repeat(40) }
+                : { inputs: {} },
+            configurable: true,
+          });
+          mockGitInterface.diff.mockResolvedValueOnce(`D\0${removed}\0`);
+        }
+        mockOctokit.paginate.mockResolvedValue([
+          { filename: removed, status: 'removed' },
+        ]);
+        mockGlob.sync.mockReturnValue(['prompts/remaining.txt']);
+
+        await run();
+
+        expect(mockExec.exec).toHaveBeenCalledWith(
+          'npx',
+          expect.arrayContaining(['--prompts', 'prompts/remaining.txt']),
+          expect.any(Object),
+        );
+      },
+    );
+
+    test('should detect a missing prompt in a CRLF manual file list', async () => {
+      Object.defineProperty(mockGithub.context, 'eventName', {
+        value: 'workflow_dispatch',
+        configurable: true,
+      });
+      Object.defineProperty(mockGithub.context, 'payload', {
+        value: { inputs: { files: 'prompts/removed.txt\r\ndocs/new.md' } },
+        configurable: true,
+      });
+      mockGlob.sync.mockReturnValue(['prompts/remaining.txt']);
+
+      await run();
+
+      expect(mockCore.warning).toHaveBeenCalledWith(
+        expect.stringContaining('monitored prompt was removed or moved'),
+      );
+      expect(mockGitInterface.diff).not.toHaveBeenCalled();
+    });
+
+    test('should evaluate all prompts when a directory dependency is renamed out of scope', async () => {
+      mockOctokit.paginate.mockResolvedValue([
+        {
+          filename: 'archive/context.json',
+          previous_filename: 'data/context.json',
+          status: 'renamed',
+        },
+        { filename: 'prompts/edited.txt', status: 'modified' },
+      ]);
+      mockConfig.extractFileDependencies.mockReturnValue(['data/']);
+      mockGlob.sync.mockReturnValue([
+        'prompts/edited.txt',
+        'prompts/unchanged.txt',
+      ]);
+
+      await run();
+
+      expect(mockExec.exec).toHaveBeenCalledWith(
+        'npx',
+        expect.arrayContaining([
+          '--prompts',
+          'prompts/edited.txt',
+          'prompts/unchanged.txt',
+        ]),
+        expect.any(Object),
+      );
+    });
+
+    test('should reject a selected prompt with a line break before invoking the CLI', async () => {
+      const filename = 'prompts/bad\nname.txt';
+      mockOctokit.paginate.mockResolvedValue([{ filename }]);
+      mockGlob.sync.mockReturnValue([filename]);
+
+      await run();
+
+      expect(mockCore.setFailed).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'A selected prompt filename contains a line break',
+        ),
+      );
+      expect(mockExec.exec).not.toHaveBeenCalled();
+    });
+
+    test('should pass a leading dash in a prompt filename as a path', async () => {
+      withInputs({ prompts: '*.txt' });
+      mockOctokit.paginate.mockResolvedValue([{ filename: '--help.txt' }]);
+      mockGlob.sync.mockReturnValue(['--help.txt']);
+
+      await run();
+
+      expect(mockExec.exec).toHaveBeenCalledWith(
+        'npx',
+        expect.arrayContaining(['--prompts', './--help.txt']),
+        expect.any(Object),
+      );
     });
 
     test('should preserve brace alternatives in deleted-prompt globs', async () => {
@@ -522,6 +693,54 @@ describe('GitHub Action Main', () => {
         'No LLM prompt, config files, or dependencies were modified.',
       );
       expect(mockExec.exec).not.toHaveBeenCalled();
+    });
+
+    test('should evaluate all prompts when traversal matching exceeds its budget', async () => {
+      withInputs({
+        prompts: Array.from(
+          { length: 257 },
+          (_, index) => `prompts/${index}/**/../*.txt`,
+        ).join('\n'),
+      });
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'prompts/0/old.txt', status: 'removed' },
+      ]);
+      mockGlob.sync.mockReturnValue(['prompts/0/remaining.txt']);
+
+      await run();
+
+      expect(mockExec.exec).toHaveBeenCalledWith(
+        'npx',
+        expect.arrayContaining(['--prompts', 'prompts/0/remaining.txt']),
+        expect.any(Object),
+      );
+    });
+
+    test('should exclude the config from a full scan of overlapping globs', async () => {
+      withInputs({ prompts: '**/*' });
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'promptfooconfig.yaml', status: 'modified' },
+        { filename: 'prompts/edited.txt', status: 'modified' },
+      ]);
+      mockGlob.sync.mockReturnValue([
+        'promptfooconfig.yaml',
+        'prompts/edited.txt',
+        'prompts/unchanged.txt',
+      ]);
+
+      await run();
+
+      const args = mockExec.exec.mock.calls[0][1] as string[];
+      expect(args.filter((arg) => arg === 'promptfooconfig.yaml')).toHaveLength(
+        1,
+      );
+      expect(args).toEqual(
+        expect.arrayContaining([
+          '--prompts',
+          'prompts/edited.txt',
+          'prompts/unchanged.txt',
+        ]),
+      );
     });
 
     test('should detect deleted prompts in a sibling working-directory path', async () => {
@@ -888,30 +1107,28 @@ describe('GitHub Action Main', () => {
       }
     });
 
-    test('should load environment files when specified', async () => {
-      mockCore.getInput.mockImplementation((name: string) => {
-        const inputs: Record<string, string> = {
-          'github-token': 'mock-github-token',
-          config: 'promptfooconfig.yaml',
-          prompts: 'prompts/*.txt',
-          'env-files': '.env,.env.local',
-        };
-        return inputs[name] || '';
+    test('should load environment files quietly in precedence order', async () => {
+      withInputs({
+        'working-directory': 'evals',
+        'env-files': '.env, .env.local',
       });
-
-      mockFs.existsSync.mockImplementation((filePath: fs.PathLike) => {
-        const pathStr = filePath.toString();
-        return pathStr.includes('.env');
-      });
-
+      mockFs.existsSync.mockReturnValue(true);
       const dotenv = await import('dotenv');
-      (dotenv.config as Mock).mockReturnValue({ error: null });
+      vi.mocked(dotenv.config).mockReturnValue({ parsed: {} });
 
       await run();
 
-      expect(mockCore.info).toHaveBeenCalledWith(
-        expect.stringContaining('Loading environment variables from'),
-      );
+      const directory = path.join(process.cwd(), 'evals');
+      expect(vi.mocked(dotenv.config).mock.calls).toEqual([
+        [{ path: path.join(directory, '.env'), override: true, quiet: true }],
+        [
+          {
+            path: path.join(directory, '.env.local'),
+            override: true,
+            quiet: true,
+          },
+        ],
+      ]);
     });
 
     test('should fail when an environment file cannot be loaded', async () => {
@@ -972,7 +1189,9 @@ describe('GitHub Action Main', () => {
       >;
       if (diffCalls.length > 0) {
         expect(diffCalls[0][0]).toEqual([
-          '--name-only',
+          '--name-status',
+          '-z',
+          '--find-renames',
           'a'.repeat(40),
           'b'.repeat(40),
           '--',
@@ -1043,7 +1262,9 @@ describe('GitHub Action Main', () => {
       await run();
 
       expect(mockGitInterface.diff).toHaveBeenCalledWith([
-        '--name-only',
+        '--name-status',
+        '-z',
+        '--find-renames',
         'a'.repeat(40),
         'b'.repeat(40),
         '--',
@@ -1092,7 +1313,7 @@ describe('GitHub Action Main', () => {
       await run();
 
       expect(mockCore.info).toHaveBeenCalledWith(
-        'Using manually specified files: prompts/file1.txt\nprompts/file2.txt',
+        'Using 2 manually specified files',
       );
       expect(mockGitInterface.diff).not.toHaveBeenCalled();
     });
@@ -1187,7 +1408,7 @@ describe('GitHub Action Main', () => {
       await run();
 
       expect(mockCore.info).toHaveBeenCalledWith(
-        'Using manually specified files: action-input-file.txt',
+        'Using 1 manually specified files',
       );
       // Since we're providing files directly, diff shouldn't be called
       expect(mockGitInterface.diff).not.toHaveBeenCalled();
@@ -1235,7 +1456,9 @@ describe('GitHub Action Main', () => {
       >;
       if (diffCalls.length > 0) {
         expect(diffCalls[0][0]).toEqual([
-          '--name-only',
+          '--name-status',
+          '-z',
+          '--find-renames',
           'feature-branch',
           'HEAD',
           '--',
@@ -1445,7 +1668,7 @@ describe('GitHub Action Main', () => {
         owner: 'test-owner',
         repo: 'test-repo',
         issue_number: 123,
-        body: expect.stringContaining('LLM prompt was modified'),
+        body: expect.stringContaining('LLM prompts were evaluated'),
       });
 
       // Should still fail the action after posting the comment
@@ -1684,6 +1907,22 @@ describe('GitHub Action Main', () => {
       const commentBody =
         mockOctokit.rest.issues.createComment.mock.calls[0][0].body;
       expect(commentBody).toContain('View eval results in CI console');
+      expect(commentBody).toContain('| 1 | 0 | 0 |');
+    });
+
+    test('should include execution errors separately from assertion failures in PR comments', async () => {
+      mockFs.readFileSync.mockReturnValue(
+        JSON.stringify({
+          results: { stats: { successes: 2, failures: 1, errors: 3 } },
+        }),
+      );
+
+      await run();
+
+      const commentBody =
+        mockOctokit.rest.issues.createComment.mock.calls[0][0].body;
+      expect(commentBody).toContain('| Success | Failure | Error |');
+      expect(commentBody).toContain('| 2 | 1 | 3 |');
     });
 
     test('should write repeat results to a non-PR workflow summary', async () => {
@@ -1717,7 +1956,7 @@ describe('GitHub Action Main', () => {
                 description: 'Test A',
               },
             ],
-            stats: { successes: 1, failures: 1 },
+            stats: { successes: 1, failures: 0, errors: 1 },
           },
         }),
       );
@@ -1734,6 +1973,10 @@ describe('GitHub Action Main', () => {
       expect(mockCore.summary.addRaw).toHaveBeenCalledWith(
         'View eval results in CI console',
       );
+      expect(mockCore.summary.addTable).toHaveBeenCalledWith(
+        expect.arrayContaining([['Error', '1']]),
+      );
+      expect(mockCore.info).toHaveBeenCalledWith('Error: 1');
       expect(mockCore.summary.write).toHaveBeenCalled();
     });
 
@@ -1885,7 +2128,9 @@ describe('GitHub Action Main', () => {
       await run();
 
       expect(mockGitInterface.diff).toHaveBeenCalledWith([
-        '--name-only',
+        '--name-status',
+        '-z',
+        '--find-renames',
         'feature/JIRA-123_update-deps',
         'HEAD',
         '--',
