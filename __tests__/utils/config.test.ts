@@ -1,6 +1,6 @@
 import * as core from '@actions/core';
 import * as fs from 'fs';
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 import type { Mock } from 'vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractFileDependencies } from '../../src/utils/config';
@@ -19,7 +19,7 @@ vi.mock('fs', async () => {
     },
   };
 });
-vi.mock('glob');
+vi.mock('glob/raw');
 
 describe('extractFileDependencies', () => {
   const mockFs = fs as unknown as {
