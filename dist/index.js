@@ -33297,6 +33297,7 @@ var GlobUtil = class {
   paused = false;
   aborted = false;
   #onResume = [];
+  #onAbort;
   #ignore;
   #sep;
   signal;
@@ -33316,12 +33317,7 @@ var GlobUtil = class {
       }
     }
     this.maxDepth = opts.maxDepth || Infinity;
-    if (opts.signal) {
-      this.signal = opts.signal;
-      this.signal.addEventListener("abort", () => {
-        this.#onResume.length = 0;
-      });
-    }
+    this.signal = opts.signal;
   }
   #ignored(path8) {
     return this.seen.has(path8) || !!this.#ignore?.ignored?.(path8);
@@ -33332,6 +33328,12 @@ var GlobUtil = class {
   // backpressure mechanism
   pause() {
     this.paused = true;
+    if (this.signal && !this.#onAbort) {
+      this.#onAbort = () => {
+        this.#onResume.length = 0;
+      };
+      this.signal.addEventListener("abort", this.#onAbort, { once: true });
+    }
   }
   resume() {
     if (this.signal?.aborted)
