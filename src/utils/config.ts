@@ -5,18 +5,42 @@ import { CORE_SCHEMA, load as loadYaml, mergeTag } from 'js-yaml';
 import * as path from 'path';
 import { isDirectory } from './fs';
 
+type Provider = string | { id?: string; [key: string]: unknown };
+type Prompt = string | { file?: string; raw?: string; id?: string };
+interface TestConfig {
+  path?: string;
+  vars?: Record<string, unknown>;
+  assert?: Array<{ type?: string; value?: unknown }>;
+}
+
 export interface PromptfooConfig {
-  providers?: Array<string | { id?: string; [key: string]: unknown }>;
-  prompts?: Array<string | { file?: string; [key: string]: unknown }>;
-  tests?: Array<{
-    vars?: { [key: string]: string | { file?: string } };
-    assert?: Array<{ type?: string; value?: string | { file?: string } }>;
-    [key: string]: unknown;
-  }>;
-  defaultTest?: {
-    vars?: { [key: string]: string | { file?: string } };
-    assert?: Array<{ type?: string; value?: string | { file?: string } }>;
-  };
+  basePath?: string;
+  providers?: string | Provider[];
+  targets?: string | Provider[];
+  prompts?: string | Prompt[] | Record<string, string>;
+  tests?: string | TestConfig | Array<string | TestConfig>;
+  defaultTest?: string | TestConfig;
+  extensions?: string[];
+}
+
+function asArray<T>(value: T | T[]): T[] {
+  return Array.isArray(value) ? value : [value];
+}
+
+function stripScriptSelector(reference: string): string {
+  return reference.replace(/(\.(?:py|rb|go|[cm]?[jt]s)):[^/\\:]*$/, '$1');
+}
+
+function isPromptPath(reference: string): boolean {
+  return (
+    reference.startsWith('file://') ||
+    (!reference.includes('://') &&
+      !reference.startsWith('exec:') &&
+      !reference.includes('\n') &&
+      /\.(?:[cm]?[jt]s|bash|bat|cmd|csv|exe|go|j2|jsonl?|md|njk|pl|ps1|py|rb|sh|txt|ya?ml|\{[\w,]+\})$/i.test(
+        reference,
+      ))
+  );
 }
 
 function isPathInside(baseDir: string, targetPath: string): boolean {
@@ -55,6 +79,7 @@ export function extractFileDependencies(configPath: string): string[] {
       return [];
     }
 
+    const baseDir = path.resolve(configDir, config.basePath ?? '.');
     const resolveConfigDependency = (
       filePath: string,
       source: string,
@@ -67,7 +92,7 @@ export function extractFileDependencies(configPath: string): string[] {
           throw new Error(`${source} contains an invalid null byte`);
         }
 
-        const absolutePath = path.resolve(path.join(configDir, filePath));
+        const absolutePath = path.resolve(baseDir, filePath);
         if (!isPathInside(dependencyRoot, absolutePath)) {
           throw new Error(
             `${source} must stay within the repository workspace`,
@@ -85,9 +110,9 @@ export function extractFileDependencies(configPath: string): string[] {
       }
     };
 
-    // Helper function to process file:// paths with glob support
-    const processFileUrl = (fileUrl: string): void => {
-      const filePath = fileUrl.replace('file://', '');
+    // Bare paths and file:// references share the same glob and directory rules.
+    const addFileReference = (reference: string): string | undefined => {
+      const filePath = reference.replace(/^file:\/\//, '');
       const absolutePath = resolveConfigDependency(
         filePath,
         'config file dependency',
@@ -114,121 +139,155 @@ export function extractFileDependencies(configPath: string): string[] {
         // Also add the base directory for watching
         // Extract the non-glob part of the path
         const pathParts = filePath.split('/');
-        let basePath = '';
+        const prefix: string[] = [];
         for (const part of pathParts) {
           if (glob.hasMagic(part, { magicalBraces: true })) {
             break;
           }
-          basePath = basePath ? path.join(basePath, part) : part;
+          prefix.push(part);
         }
+        const basePath = prefix.join('/');
         if (basePath) {
-          dependencies.add(path.resolve(path.join(configDir, basePath)));
+          const directory = resolveConfigDependency(basePath, 'glob directory');
+          if (directory) dependencies.add(directory);
         }
       } else if (isDirectory(absolutePath)) {
         // It's a directory, preserve trailing slash if it was there
-        const directoryPath = fileUrl.endsWith('/')
+        const directoryPath = reference.endsWith('/')
           ? `${absolutePath.replace(/[\\/]+$/, '')}${path.sep}`
           : absolutePath;
         dependencies.add(directoryPath);
       } else {
-        // It's a regular file path
         dependencies.add(absolutePath);
+        return absolutePath;
       }
     };
 
-    // Extract provider files
-    if (config.providers) {
-      for (const provider of config.providers) {
-        if (typeof provider === 'string' && provider.startsWith('file://')) {
-          processFileUrl(provider);
-        } else if (
-          typeof provider === 'object' &&
-          provider.id?.startsWith('file://')
-        ) {
-          processFileUrl(provider.id);
-        }
+    for (const provider of asArray(config.providers ?? config.targets ?? [])) {
+      // A single-key provider map loads the key, even if its options specify an id.
+      let reference = typeof provider === 'string' ? provider : provider?.id;
+      if (!reference && provider) {
+        const keys = Object.keys(provider);
+        if (keys.length === 1) reference = keys[0];
+      }
+      if (typeof reference === 'string' && reference.startsWith('file://')) {
+        addFileReference(reference.replace(/(\.py):[^/\\:]*$/, '$1'));
       }
     }
 
-    // Extract prompt files
-    if (config.prompts) {
-      for (const prompt of config.prompts) {
-        if (typeof prompt === 'string' && prompt.startsWith('file://')) {
-          processFileUrl(prompt);
-        } else if (typeof prompt === 'object' && prompt.file) {
-          const absolutePath = resolveConfigDependency(
-            prompt.file,
-            'prompt file dependency',
+    // Legacy prompt maps use paths as keys and display labels as values.
+    const prompts =
+      typeof config.prompts === 'string' || Array.isArray(config.prompts)
+        ? asArray(config.prompts)
+        : Object.keys(config.prompts ?? {});
+    for (const prompt of prompts) {
+      if (typeof prompt === 'object' && typeof prompt?.file === 'string') {
+        const absolutePath = resolveConfigDependency(
+          prompt.file,
+          'prompt file dependency',
+        );
+        if (absolutePath) dependencies.add(absolutePath);
+        continue;
+      }
+      const reference =
+        typeof prompt === 'string' ? prompt : (prompt?.raw ?? prompt?.id);
+      if (typeof reference === 'string') {
+        const filePath = stripScriptSelector(reference);
+        if (isPromptPath(filePath)) addFileReference(filePath);
+      }
+    }
+
+    if (Array.isArray(config.extensions)) {
+      for (const extension of config.extensions) {
+        if (typeof extension === 'string' && extension.startsWith('file://')) {
+          const filePath = stripScriptSelector(
+            extension.slice('file://'.length),
           );
-          if (absolutePath) {
-            dependencies.add(absolutePath);
-          }
+          const absolutePath = resolveConfigDependency(
+            filePath,
+            'extension file dependency',
+          );
+          if (absolutePath) dependencies.add(absolutePath);
         }
       }
     }
 
-    // Extract test variable files
-    const extractVarFiles = (vars?: { [key: string]: unknown }): void => {
-      if (!vars) return;
-      for (const value of Object.values(vars)) {
+    // Inline variables and assertion values resolve against the suite, even
+    // when their row is declared inside a separate tests file.
+    const extractTestValues = (test: TestConfig): void => {
+      const values = [
+        ...Object.values(test.vars ?? {}),
+        ...(test.assert ?? []).map((assertion) => assertion.value),
+      ];
+      for (const value of values) {
         if (typeof value === 'string' && value.startsWith('file://')) {
-          processFileUrl(value);
+          addFileReference(value);
         } else if (
           typeof value === 'object' &&
           value !== null &&
           'file' in value &&
           typeof value.file === 'string'
         ) {
-          const absolutePath = resolveConfigDependency(
-            value.file,
-            'test variable file dependency',
-          );
-          if (absolutePath) {
-            dependencies.add(absolutePath);
-          }
+          const file = resolveConfigDependency(value.file, 'test dependency');
+          if (file) dependencies.add(file);
         }
       }
     };
 
-    // Extract assert files
-    const extractAssertFiles = (
-      asserts?: Array<{ type?: string; value?: unknown }>,
-    ): void => {
-      if (!asserts) return;
-      for (const assert of asserts) {
-        if (
-          typeof assert.value === 'string' &&
-          assert.value.startsWith('file://')
-        ) {
-          processFileUrl(assert.value);
-        } else if (
-          typeof assert.value === 'object' &&
-          assert.value !== null &&
-          'file' in assert.value &&
-          typeof assert.value.file === 'string'
-        ) {
-          const absolutePath = resolveConfigDependency(
-            assert.value.file,
-            'assertion file dependency',
-          );
-          if (absolutePath) {
-            dependencies.add(absolutePath);
-          }
+    // Inspect one level of named data files. Never run generators or read
+    // through a symlink outside the checkout just to decide whether to skip.
+    let remaining = 4 * 1024 * 1024;
+    const watchTestFile = (source: string): void => {
+      const file = addFileReference(source);
+      if (!file || !/\.(ya?ml|jsonl?)$/i.test(file) || !fs.existsSync(file))
+        return;
+      try {
+        const real = fs.realpathSync(file);
+        if (!isPathInside(cwd, real)) return;
+        dependencies.add(real);
+        const stat = fs.statSync(real);
+        if (!stat.isFile() || stat.size > remaining) return;
+        remaining -= stat.size;
+        const text = fs.readFileSync(real, 'utf8');
+        const rows = /\.jsonl$/i.test(file)
+          ? text
+              .split('\n')
+              .filter((line) => line.trim())
+              .map((line) => JSON.parse(line))
+          : loadYaml(text, {
+              schema: CORE_SCHEMA.withTags(mergeTag),
+              maxAliases: 0,
+            });
+        for (const row of asArray(rows as TestConfig | TestConfig[])) {
+          extractTestValues(row);
         }
+      } catch {
+        core.debug(
+          'Could not inspect nested test values. Watching the test file itself.',
+        );
       }
     };
 
-    // Process defaultTest
-    if (config.defaultTest) {
-      extractVarFiles(config.defaultTest.vars);
-      extractAssertFiles(config.defaultTest.assert);
+    if (typeof config.defaultTest === 'string') {
+      if (config.defaultTest.startsWith('file://')) {
+        watchTestFile(config.defaultTest);
+      }
+    } else if (config.defaultTest) {
+      extractTestValues(config.defaultTest);
     }
 
-    // Process tests
-    if (config.tests) {
-      for (const test of config.tests) {
-        extractVarFiles(test.vars);
-        extractAssertFiles(test.assert);
+    for (const test of asArray(config.tests ?? [])) {
+      const source = typeof test === 'string' ? test : test?.path;
+      if (typeof source === 'string') {
+        if (source.startsWith('file://') || !source.includes('://')) {
+          const filePath = stripScriptSelector(source).replace(
+            /(\.xlsx?)#[^#/\\]*$/i,
+            '$1',
+          );
+          watchTestFile(filePath);
+        }
+      } else if (typeof test === 'object' && test) {
+        extractTestValues(test);
       }
     }
 

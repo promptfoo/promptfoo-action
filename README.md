@@ -284,14 +284,31 @@ jobs:
 
 Files are loaded in the order listed. A later file overrides earlier files and existing workflow environment variables. Explicit provider inputs still take precedence when the action runs Promptfoo. The action masks supported provider credentials loaded from these files in workflow logs. Quoted values can span multiple lines, including when the runner sets `DOTENV_FAST=true`.
 
-## Custom Provider Detection
+## Configuration File Dependencies
 
 When `prompts` is configured, the action also checks file dependencies referenced
 by the Promptfoo config before deciding to skip an evaluation. This includes
-custom providers, prompt files, test variables, and assertion files.
+custom providers (including `targets`), prompt files, test sources, `defaultTest`
+files, inline test variables and assertions, and local `extensions`. Paths are
+relative to the config directory or its configured `basePath`.
+
+The action reads direct references from YAML or JSON. It checks the keys in
+prompt and provider maps, skips display labels, and recognizes common bare
+prompt and test paths such as `prompts/chat.txt` and `cases.csv`. A selector
+such as `file://provider.py:answer` watches the script itself.
+
+For named YAML, JSON and JSONL test files inside the checkout, the action
+also checks each row's variable and assertion values for file references.
+It reads up to 4 MiB of test data and skips inspection of unreadable or
+larger files. Change detection does not execute code, inspect the contents
+of glob matches, or follow imports. Use `force-run` when relying on those
+inputs or dynamic configuration.
+
+A dependency change can trigger an evaluation. Only changed files matching
+`prompts` can override the config prompts when a change list is available.
 
 If the workflow uses an `on.<event>.paths` filter, include these dependency
-paths there too; GitHub must start the workflow before the action can inspect
+paths there too. GitHub must start the workflow before the action can inspect
 changed files.
 
 ### Supported Patterns

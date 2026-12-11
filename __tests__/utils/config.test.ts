@@ -11,6 +11,7 @@ vi.mock('fs', async () => {
     ...realFs,
     readFileSync: vi.fn(),
     existsSync: vi.fn(),
+    realpathSync: vi.fn(),
     statSync: vi.fn(),
     promises: {
       access: vi.fn(),
@@ -25,6 +26,7 @@ describe('extractFileDependencies', () => {
   const mockFs = fs as unknown as {
     readFileSync: Mock;
     existsSync: Mock;
+    realpathSync: Mock;
     statSync: Mock;
   };
   const mockGlob = glob as unknown as {
@@ -74,6 +76,126 @@ prompts:
     expect(deps).toHaveLength(2);
     expect(deps).toContain('../config/prompts/prompt1.txt');
     expect(deps).toContain('../config/prompts/prompt2.txt');
+  });
+
+  it('tracks legacy prompt keys and provider map keys, ignoring labels and provider overrides', () => {
+    mockFs.readFileSync.mockReturnValue(`
+targets:
+  - file://custom.py:answer:
+      id: file://label.py
+  - config: {}
+    label: file://not-a-provider.js
+prompts:
+  file://prompt.txt: Greeting
+  build.mjs:generate: Dynamic
+  An inline prompt: file://not-a-prompt.txt
+`);
+    expect(extractFileDependencies('/test/working/config.yaml')).toEqual([
+      'custom.py',
+      'prompt.txt',
+      'build.mjs',
+    ]);
+  });
+
+  it('tracks prompt objects by raw or id and only local extension hooks', () => {
+    mockFs.readFileSync.mockReturnValue(`
+basePath: ../inputs
+prompts:
+  - raw: chat.json
+    id: file://unused.txt
+  - id: file://prompt.py:generate
+  - langfuse://remote.txt
+  - exec:runner.sh input.txt
+  - label: file://label.txt
+extensions:
+  - file://hooks.js:beforeAll
+  - file://../../escape.js
+  - (hookName, context) => context
+`);
+    expect(extractFileDependencies('/test/working/evals/config.yaml')).toEqual([
+      'inputs/chat.json',
+      'inputs/prompt.py',
+      'inputs/hooks.js',
+    ]);
+  });
+
+  it('tracks scalar references including a workbook and default test', () => {
+    mockFs.readFileSync.mockReturnValue(`
+providers: file://provider.yaml
+prompts: prompt.md
+defaultTest: file://default.yaml
+tests: cases.xlsx#Smoke
+`);
+    expect(extractFileDependencies('/test/working/config.yaml')).toEqual([
+      'provider.yaml',
+      'prompt.md',
+      'default.yaml',
+      'cases.xlsx',
+    ]);
+  });
+
+  it('tracks file and script test sources alongside inline tests', () => {
+    mockFs.readFileSync.mockReturnValue(`
+defaultTest: https://example.com/default.yaml
+tests:
+  - null
+  - cases.yaml
+  - path: file://generate.py:smoke
+  - https://example.com/tests.csv
+  - vars:
+      context: file://context.txt
+`);
+    expect(extractFileDependencies('/test/working/config.yaml')).toEqual([
+      'cases.yaml',
+      'generate.py',
+      'context.txt',
+    ]);
+  });
+
+  it('watches suite-relative files used by named test rows and default tests', () => {
+    mockFs.existsSync.mockReturnValue(true);
+    mockFs.realpathSync.mockImplementation((file: string) => file);
+    mockFs.statSync.mockReturnValue({
+      isDirectory: () => false,
+      isFile: () => true,
+      size: 100,
+    });
+    mockFs.readFileSync
+      .mockReturnValueOnce(
+        'defaultTest: file://default.json\ntests: [tests/rows.yaml, tests/items.jsonl]',
+      )
+      .mockReturnValueOnce('{"assert":[{"value":"file://validator.js"}]}')
+      .mockReturnValueOnce('- vars: {input: file://value.txt}')
+      .mockReturnValueOnce('{"vars":{"item":"file://item.txt"}}\n');
+    expect(extractFileDependencies('/test/working/config.yaml')).toEqual([
+      'default.json',
+      'validator.js',
+      'tests/rows.yaml',
+      'value.txt',
+      'tests/items.jsonl',
+      'item.txt',
+    ]);
+  });
+
+  it('keeps watching test files when nested data is malformed, outside the checkout or too large', () => {
+    mockFs.existsSync.mockReturnValue(true);
+    mockFs.realpathSync.mockImplementation((file: string) =>
+      file.endsWith('link.yaml') ? '/outside.yaml' : file,
+    );
+    mockFs.statSync.mockImplementation((file: string) => ({
+      isDirectory: () => false,
+      isFile: () => true,
+      size: file.endsWith('large.yaml') ? 4 * 1024 * 1024 : 1,
+    }));
+    mockFs.readFileSync
+      .mockReturnValueOnce('tests: [bad.yaml, link.yaml, large.yaml]')
+      .mockReturnValueOnce('[');
+    expect(extractFileDependencies('/test/working/config.yaml')).toEqual([
+      'bad.yaml',
+      'link.yaml',
+      'large.yaml',
+    ]);
+    expect(mockFs.readFileSync).toHaveBeenCalledTimes(2);
   });
 
   it('should extract test variable files', () => {
@@ -305,6 +427,20 @@ providers:
     const deps = extractFileDependencies('/test/config/promptfooconfig.yaml');
 
     expect(deps).toEqual(['../config/providers/custom.py']);
+  });
+
+  it('keeps the glob watch directory inside the workspace', () => {
+    mockFs.readFileSync.mockReturnValue(
+      'tests: ../outside/*/../../working/*.csv',
+    );
+    mockGlob.hasMagic.mockImplementation((value: string) =>
+      value.includes('*'),
+    );
+    mockGlob.sync.mockReturnValue(['/test/working/cases.csv']);
+
+    expect(extractFileDependencies('/test/working/config.yaml')).toEqual([
+      'cases.csv',
+    ]);
   });
 
   it('should extract all file types from complex config', () => {
