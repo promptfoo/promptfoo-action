@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.6](https://github.com/promptfoo/promptfoo-action/compare/promptfoo-action-v1.3.5...promptfoo-action-v1.3.6) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** bundle minimatch 11.0.10 in the action ([#1060](https://github.com/promptfoo/promptfoo-action/issues/1060)) ([715ce74](https://github.com/promptfoo/promptfoo-action/commit/715ce7468f5de42c8cff3b2bb1a47c81c443db6f))
+* **deps:** update dependency glob to v15 ([#1066](https://github.com/promptfoo/promptfoo-action/issues/1066)) ([54b731c](https://github.com/promptfoo/promptfoo-action/commit/54b731c76fe16418c1e918e133e39d322a2b4389))
+
 ## [1.3.5](https://github.com/promptfoo/promptfoo-action/compare/promptfoo-action-v1.3.4...promptfoo-action-v1.3.5) (2026-11-18)
 
 ### Fixes
