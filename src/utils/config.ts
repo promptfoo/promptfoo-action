@@ -1,6 +1,6 @@
 import * as core from '@actions/core';
 import * as fs from 'fs';
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 import { CORE_SCHEMA, load as loadYaml, mergeTag } from 'js-yaml';
 import * as path from 'path';
 
@@ -48,7 +48,8 @@ function getPromptFilePath(prompt: string): string | undefined {
   }
   if (
     !filePath.includes('\n') &&
-    /\.(?:[cm]?[jt]s|bash|bat|cmd|csv|exe|j2|jsonl?|md|pl|ps1|py|rb|sh|txt|ya?ml)$/i.test(
+    !filePath.includes('://') &&
+    /\.(?:[cm]?[jt]s|bash|bat|cmd|csv|exe|j2|jsonl?|md|njk|pl|ps1|py|rb|sh|txt|ya?ml|\{[\w,]+\})$/i.test(
       filePath,
     )
   ) {
@@ -63,6 +64,7 @@ function getPromptFilePath(prompt: string): string | undefined {
  */
 export function extractFileDependencies(
   configPath: string,
+  changedFiles?: string[],
 ): string[] | undefined {
   const dependencies = new Set<string>();
   const configDir = path.dirname(configPath);
@@ -142,6 +144,16 @@ export function extractFileDependencies(
       if (glob.hasMagic(filePath, globOptions)) {
         // The directory prefix covers all matches, including deleted files.
         const relativePattern = path.relative(dependencyRoot, absolutePath);
+        // For a root filename glob, match the diff directly so unrelated
+        // changes cannot invalidate the entire workspace.
+        if (
+          changedFiles &&
+          dependencyRoot === cwd &&
+          !relativePattern.includes(path.sep) &&
+          !changedFiles.some((file) => path.matchesGlob(file, relativePattern))
+        ) {
+          return;
+        }
         let basePath = dependencyRoot;
         for (const part of relativePattern.split(path.sep)) {
           if (glob.hasMagic(part, globOptions)) {

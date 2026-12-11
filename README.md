@@ -314,9 +314,13 @@ changed files.
 ### How It Works
 
 - Direct file dependencies are compared with GitHub's changed-file list.
+- Prompt paths can be declared as strings, array entries or keys in a
+  legacy prompt map. The action checks directly declared paths. It does
+  not inspect prompt contents for further imports.
 - For wildcard dependencies, the action watches the directory prefix before
-  the first wildcard. This includes deleted matches. A wildcard at the
-  workspace root watches the entire workspace.
+  the first wildcard. This includes deleted matches. A filename glob at
+  the workspace root such as `*.txt` is matched against the changed paths.
+- If the action cannot inspect the config, it runs the evaluation.
 - A directory dependency watches all changed files below that directory.
 - Dependency detection matters when `prompts` is set and the action is deciding
   whether it can safely skip an evaluation. Without `prompts`, the config is

@@ -3,7 +3,7 @@ import * as exec from '@actions/exec';
 import * as github from '@actions/github';
 import * as dotenv from 'dotenv';
 import * as fs from 'fs';
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 import * as path from 'path';
 import type { EvaluateResult, OutputFile } from 'promptfoo';
 import { simpleGit } from 'simple-git';
@@ -485,7 +485,10 @@ export async function run(): Promise<void> {
     // Extract dependencies from config file
     let dependencyChanged = false;
     if (changedFiles.length > 0) {
-      const dependencies = extractFileDependencies(configAbsolutePath);
+      const dependencies = extractFileDependencies(
+        configAbsolutePath,
+        changedFiles,
+      );
       if (!dependencies) {
         // Only Promptfoo can determine what this config loads.
         dependencyChanged = true;

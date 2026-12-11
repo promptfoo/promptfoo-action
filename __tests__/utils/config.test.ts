@@ -1,6 +1,6 @@
 import * as core from '@actions/core';
 import * as fs from 'fs';
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 import type { Mock } from 'vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractFileDependencies } from '../../src/utils/config';
@@ -17,7 +17,7 @@ vi.mock('fs', async () => {
     },
   };
 });
-vi.mock('glob');
+vi.mock('glob/raw');
 
 describe('extractFileDependencies', () => {
   const mockFs = fs as unknown as {
@@ -87,6 +87,7 @@ prompts:
     ["prompts:\n  'file://prompts/mapped.txt': label\n", 'prompts/mapped.txt'],
     ['prompts:\n  prompts/mapped.txt: label\n', 'prompts/mapped.txt'],
     ['prompts:\n  prompts/mapped.csv: label\n', 'prompts/mapped.csv'],
+    ['prompts:\n  prompts/main.njk: label\n', 'prompts/main.njk'],
     ['prompts:\n  prompts/generate.sh: label\n', 'prompts/generate.sh'],
     ['prompts:\n  - raw: file://prompts/raw.txt\n', 'prompts/raw.txt'],
     ['prompts:\n  - id: file://prompts/id.txt\n', 'prompts/id.txt'],
@@ -135,7 +136,7 @@ prompts:
 
   it('should ignore inline object prompts without file paths', () => {
     mockFs.readFileSync.mockReturnValue(
-      'prompts:\n  - raw: hello world\n    label: greeting\n',
+      'prompts:\n  - raw: hello world\n    label: greeting\n  - langfuse://remote.txt\n',
     );
 
     expect(
