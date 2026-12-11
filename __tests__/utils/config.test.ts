@@ -112,6 +112,10 @@ tests:
     ['file://cases/{1..99999999}.yaml', 'cases/'],
     ['file:///test/working/cases/*.yaml', 'cases/'],
     ['file://*.yaml', './'],
+    ['cases/@(smoke|regression).yaml', 'cases/'],
+    ['cases/+(suite)/data.json', 'cases/'],
+    ['cases/!(slow).yaml', 'cases/'],
+    ['cases/@literal+!.yaml', 'cases/@literal+!.yaml'],
     ['file://{{ env.TEST_SOURCE }}', './'],
   ])('should track %s without expanding test globs', (source, expected) => {
     mockFs.readFileSync.mockReturnValue(`tests: '${source}'\n`);

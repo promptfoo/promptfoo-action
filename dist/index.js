@@ -40625,7 +40625,7 @@ function extractFileDependencies(configPath) {
         return;
       }
       const globPath = filePath.replace(/\\/g, "/");
-      const magic = globPath.search(/[*?[{]/);
+      const magic = globPath.search(/[*?[{]|[+!@]\(/);
       const watchPath = magic === -1 ? filePath : globPath.slice(0, globPath.lastIndexOf("/", magic) + 1) || ".";
       const absolutePath = resolveConfigDependency(
         watchPath && path6.resolve(base, watchPath),

@@ -241,7 +241,9 @@ export function extractFileDependencies(configPath: string): string[] {
       // Test globs only need a watch directory for change detection. Keeping
       // the static prefix also covers deletions without enumerating matches.
       const globPath = filePath.replace(/\\/g, '/');
-      const magic = globPath.search(/[*?[{]/);
+      // * and ? cover their extglob forms too. The other operators are
+      // literal unless they open a group. Avoid expanding numeric braces.
+      const magic = globPath.search(/[*?[{]|[+!@]\(/);
       const watchPath =
         magic === -1
           ? filePath
