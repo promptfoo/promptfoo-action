@@ -1,11 +1,11 @@
 {
   "name": "promptfoo-action",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "description": "GitHub Action for evaluating LLM outputs with promptfoo",
   "author": "Ian Webster",
   "license": "MIT",
   "main": "lib/main.js",
-  "packageManager": "npm@12.0.2",
+  "packageManager": "npm@12.2.3",
   "scripts": {
     "build": "tsc",
     "build:watch": "tsc --watch",
@@ -34,24 +34,27 @@
     "@actions/exec": "^3.0.0",
     "@actions/github": "^9.0.0",
     "@actions/io": "^3.0.2",
-    "dotenv": "^17.3.1",
-    "glob": "^13.0.6",
-    "simple-git": "^3.32.1"
+    "dotenv": "^18.0.1",
+    "glob": "^14.0.6",
+    "js-yaml": "^5.2.3",
+    "simple-git": "^4.1.0"
   },
   "overrides": {
+    "promptfoo@0.126.0": {
+      "@hono/node-server": "2.1.11"
+    },
     "uuid": "^14.0.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.8",
+    "@biomejs/biome": "2.6.8",
     "@swc/core": "^1.15.11",
-    "@types/node": "^25.3.0",
+    "@types/node": "^26.0.0",
     "@vercel/ncc": "^0.45.0",
-    "@vitest/coverage-v8": "^4.0.18",
+    "@vitest/coverage-v8": "^5.0.0",
     "esbuild": "^0.28.1",
-    "js-yaml": "^5.2.3",
-    "promptfoo": "0.122.0",
+    "promptfoo": "0.126.0",
     "typescript": "^7.0.0",
-    "vitest": "^4.0.18"
+    "vitest": "^5.0.0"
   },
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0",

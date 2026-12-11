@@ -1,7 +1,9 @@
 name: 'build-test'
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -10,12 +12,15 @@ permissions:
 jobs:
   build: # make sure build/ci work properly
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ['24.x', '26.x']
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: '24.x'
-      - run: npm install -g npm@12.0.2
+          node-version: ${{ matrix.node }}
+      - run: npm install -g npm@12.2.3
       - run: npm ci
       - run: npm run all
   style-check:
@@ -23,15 +28,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Use Node 24.x
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Use Node 26.x
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: '24.x'
-      - name: Install npm 12.0.2
-        run: npm install -g npm@12.0.2
+          node-version: '26.x'
+      - name: Install npm 12.2.3
+        run: npm install -g npm@12.2.3
       - name: Install Dependencies
         run: npm ci
+      - name: Test release note extraction and tag verification
+        run: python3 -m unittest discover -s .github/scripts
       - name: Run Biome Check
         run: npm run biome:check
   smoke:
@@ -41,32 +48,41 @@ jobs:
       pull-requests: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.x'
-      - run: npm install -g npm@12.0.2
+      - run: npm install -g npm@12.2.3
       - run: npm ci
-      - name: Create an offline evaluation
+      - name: Prepare an echo evaluation with the installed CLI
+        id: fixture
         run: |
-          cat > "$RUNNER_TEMP/promptfoo-smoke.yaml" <<'EOF'
-          prompts:
-            - smoke
-          providers:
-            - echo
+          version=$(node -p "require('./node_modules/promptfoo/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          cat > "$RUNNER_TEMP/promptfoo-smoke.yaml" <<'YAML'
+          prompts: [smoke]
+          providers: [echo]
           tests:
             - assert:
                 - type: equals
                   value: smoke
-          EOF
+          YAML
       - name: Run the committed action bundle
         uses: ./
         env:
+          npm_config_offline: 'true'
           PROMPTFOO_DISABLE_TELEMETRY: '1'
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ github.token }}
           config: ${{ runner.temp }}/promptfoo-smoke.yaml
-          promptfoo-version: '0.122.0'
+          cache-path: ${{ runner.temp }}/promptfoo-smoke-cache
+          promptfoo-version: ${{ steps.fixture.outputs.version }}
+          force-run: true
+          fail-on-threshold: 100
           no-share: true
           no-cache: true
           disable-comment: true
+      - name: Verify the action wrote its post-evaluation manifest
+        run: test -f "$RUNNER_TEMP/promptfoo-smoke-cache/.cache-manifest.json"

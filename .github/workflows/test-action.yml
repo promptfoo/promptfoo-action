@@ -1,0 +1,25 @@
+name: 'action-evaluation'
+
+on:
+  pull_request:
+    paths:
+      - 'prompts/**'
+
+permissions:
+  contents: read
+
+jobs:
+  test: # make sure the action works on a clean machine without building
+    permissions:
+      contents: read
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          prompts: |
+            test-prompts/*.{json,txt}
+          config: 'test-prompts/promptfooconfig.yaml'
