@@ -166,6 +166,49 @@ describe('readEnvironmentFile (real dotenv parsing)', () => {
     });
   });
 
+  test('rejects traversal and escaping symlinks for implicit and explicit files', () => {
+    const root = path.join(tmpDir, 'root');
+    fs.mkdirSync(root);
+    const outside = writeEnv('outside.env', 'APP_VAR=secret');
+    expect(() => evaluationEnvironment(root, '../outside.env')).toThrow(
+      /Unsafe environment file/,
+    );
+    fs.symlinkSync(outside, path.join(root, '.env'));
+    for (const selected of ['', '.env']) {
+      expect(() => evaluationEnvironment(root, selected)).toThrow(
+        /Unsafe environment file/,
+      );
+    }
+  });
+
+  test('rejects non-regular files', () => {
+    fs.mkdirSync(path.join(tmpDir, '.env'));
+    expect(() => evaluationEnvironment(tmpDir, '')).toThrow(
+      /Unsafe environment file/,
+    );
+  });
+
+  test('accepts symlinks and parent references within the checkout', () => {
+    const root = fs.mkdtempSync(path.join(process.cwd(), '.env-test-'));
+    try {
+      const subdir = path.join(root, 'eval');
+      fs.mkdirSync(subdir);
+      const file = path.join(root, 'shared.env');
+      fs.writeFileSync(file, 'APP_VAR=shared');
+      fs.symlinkSync(file, path.join(root, 'link.env'));
+      expect(evaluationEnvironment(subdir, '../link.env').APP_VAR).toBe(
+        'shared',
+      );
+      fs.symlinkSync(tmpDir, path.join(subdir, 'outside'), 'dir');
+      writeEnv('.env', 'APP_VAR=secret');
+      expect(() =>
+        evaluationEnvironment(path.join(subdir, 'outside'), ''),
+      ).toThrow(/Unsafe environment file/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test.each(['DOTENV_PATH', 'DOTENV_CONFIG_PATH'])(
     'respects trusted %s',
     (key) => {

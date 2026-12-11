@@ -287,7 +287,9 @@ order. Later files override earlier files and workflow environment variables.
 Explicit provider inputs take precedence. By default, `.env` in
 `working-directory` supplies missing values even when `env-files` is empty.
 List `.env` explicitly to give it precedence over workflow settings. Quoted
-values can span multiple lines.
+values can span multiple lines. Each file must resolve to a regular file
+inside the checkout. If you explicitly set an external `working-directory`,
+the files must resolve inside that directory.
 
 The action validates these files before authentication and passes their values
 to the evaluator after npm selects the CLI. It masks supported provider keys.

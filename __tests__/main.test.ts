@@ -60,7 +60,7 @@ vi.mock('simple-git', () => ({
 vi.mock('../src/utils/auth');
 vi.mock('../src/utils/cache');
 vi.mock('../src/utils/config');
-vi.mock('../src/utils/fs');
+vi.mock('../src/utils/fs', { spy: true });
 
 import { handleError, run } from '../src/main';
 import * as auth from '../src/utils/auth';
@@ -94,6 +94,8 @@ vi.mock('fs', async () => {
     ...actual,
     readFileSync: vi.fn(),
     existsSync: vi.fn(),
+    realpathSync: (file: string) => file,
+    statSync: () => ({ isFile: () => true }),
     unlinkSync: vi.fn(),
     promises: {
       access: vi.fn(),

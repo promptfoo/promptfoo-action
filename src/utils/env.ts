@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import { devNull } from 'os';
 import * as path from 'path';
 import { ErrorCodes, PromptfooActionError } from './errors';
+import { isPathInside } from './fs';
 
 // Protect the action's runner, auth, cache, and result policy, as well as
 // startup controls for npm, Git, and the interpreters used during evaluation.
@@ -176,6 +177,29 @@ export function evaluationEnvironment(
     .map((file) => path.join(workingDirectory, file));
   const values: Record<string, string> = Object.create(null);
 
+  // A checkout subdirectory may reference its siblings. An explicitly chosen
+  // external working directory forms its own boundary. Choose it lexically so
+  // a symlink inside the checkout cannot silently expand that boundary.
+  const workspace = process.cwd();
+  const root = isPathInside(workspace, workingDirectory)
+    ? workspace
+    : workingDirectory;
+  const readFile = (file: string) => {
+    const resolved = fs.realpathSync(file);
+    if (
+      !isPathInside(root, file) ||
+      !isPathInside(fs.realpathSync(root), resolved) ||
+      !fs.statSync(resolved).isFile()
+    ) {
+      throw new PromptfooActionError(
+        `Unsafe environment file: ${file}`,
+        ErrorCodes.INVALID_CONFIGURATION,
+        `Use a regular file that resolves inside ${root}.`,
+      );
+    }
+    return readEnvironmentFile(resolved);
+  };
+
   const defaultFile = path.join(workingDirectory, '.env');
   const trustedPath = process.env.DOTENV_PATH ?? process.env.DOTENV_CONFIG_PATH;
   if (!trustedPath) {
@@ -184,9 +208,7 @@ export function evaluationEnvironment(
     values.DOTENV_PATH = devNull;
     values.DOTENV_CONFIG_PATH = devNull;
     if (!files.includes(defaultFile) && fs.existsSync(defaultFile)) {
-      for (const [key, value] of Object.entries(
-        readEnvironmentFile(defaultFile),
-      )) {
+      for (const [key, value] of Object.entries(readFile(defaultFile))) {
         if (process.env[key] === undefined) {
           values[platform === 'win32' ? key.toUpperCase() : key] = value;
         }
@@ -202,7 +224,7 @@ export function evaluationEnvironment(
         `Make sure the file path is correct relative to ${workingDirectory}`,
       );
     }
-    for (const [key, value] of Object.entries(readEnvironmentFile(file))) {
+    for (const [key, value] of Object.entries(readFile(file))) {
       values[platform === 'win32' ? key.toUpperCase() : key] = value;
     }
   }
