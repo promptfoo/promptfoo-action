@@ -103,8 +103,8 @@ vi.mock('fs', async () => {
     },
   };
 });
-vi.mock('glob', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('glob')>()),
+vi.mock('glob/raw', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('glob/raw')>()),
   sync: vi.fn(),
 }));
 vi.mock('dotenv');
@@ -136,7 +136,7 @@ const mockFs = fs as unknown as {
 };
 
 // Import glob after mocking to get the mocked version
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 
 const mockGlob = glob as unknown as {
   sync: MockedFunction<typeof glob.sync>;
