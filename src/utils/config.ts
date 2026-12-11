@@ -31,14 +31,6 @@ function isPathInside(baseDir: string, targetPath: string): boolean {
 }
 
 function getPromptFilePath(prompt: string): string | undefined {
-  if (prompt.startsWith('exec:')) {
-    const executable = prompt
-      .slice('exec:'.length)
-      .trimStart()
-      .match(/^(['"])(.*?)\1|^(\S+)/);
-    return (executable?.[2] ?? executable?.[3])?.replace(/^file:\/\//, '');
-  }
-
   const filePath = prompt.replace(
     /(\.(?:py|rb|go|[cm]?[jt]s)):[^/\\:]+$/i,
     '$1',
@@ -213,6 +205,22 @@ export function extractFileDependencies(
         const reference =
           typeof prompt === 'string' ? prompt : (prompt?.raw ?? prompt?.id);
         if (typeof reference === 'string') {
+          if (reference.startsWith('exec:')) {
+            const command = reference.slice('exec:'.length).trim();
+            const executable = command.match(/^(['"])(.*?)\1|^(\S+)/);
+            if (!executable) {
+              continue;
+            }
+            // Arguments can refer to files relative to the executable's runtime
+            // directory. Let Promptfoo evaluate instead of guessing their paths.
+            if (executable[0] !== command) {
+              return undefined;
+            }
+            processFilePath(
+              (executable[2] ?? executable[3]).replace(/^file:\/\//, ''),
+            );
+            continue;
+          }
           const filePath = getPromptFilePath(reference);
           if (filePath !== undefined) {
             processFilePath(filePath);

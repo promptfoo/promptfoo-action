@@ -104,7 +104,7 @@ prompts:
     ['prompts: exec:./scripts/generate.sh\n', 'scripts/generate.sh'],
     ['prompts: exec:file://scripts/generate.sh\n', 'scripts/generate.sh'],
     [
-      'prompts: \'exec:"./scripts/my generator.sh" --flag\'\n',
+      'prompts: \'exec:"./scripts/my generator.sh"\'\n',
       'scripts/my generator.sh',
     ],
   ])('should track directly declared prompt path %s', (config, expected) => {
@@ -113,6 +113,18 @@ prompts:
     expect(
       extractFileDependencies('/test/working/promptfooconfig.yaml'),
     ).toEqual([expected]);
+  });
+
+  it('defers to evaluation when an exec prompt takes file-backed arguments', () => {
+    mockFs.readFileSync.mockReturnValue(
+      "prompts:\n  'exec:./scripts/runner.sh ./inputs/template.txt': generated\n",
+    );
+
+    expect(
+      extractFileDependencies('/test/working/promptfooconfig.yaml', [
+        'inputs/template.txt',
+      ]),
+    ).toBeUndefined();
   });
 
   it('should not inspect or render prompt contents in the wrapper', () => {

@@ -321,6 +321,8 @@ changed files.
   the first wildcard. This includes deleted matches. A filename glob at
   the workspace root such as `*.txt` is matched against the changed paths.
 - If the action cannot inspect the config, it runs the evaluation.
+  This also applies to `exec:` prompts with arguments because the
+  arguments can reference files.
 - A directory dependency watches all changed files below that directory.
 - Dependency detection matters when `prompts` is set and the action is deciding
   whether it can safely skip an evaluation. Without `prompts`, the config is
