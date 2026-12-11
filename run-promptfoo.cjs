@@ -19,6 +19,9 @@ if (!packagePath) {
 const { bin } = JSON.parse(readFileSync(packagePath, 'utf8'));
 const entry = typeof bin === 'string' ? bin : bin.promptfoo;
 const [cwd, ...args] = process.argv.slice(2);
+// Read the validated file settings only after npm resolved and installed the
+// package. stdin keeps these values out of both npm's environment and argv.
+Object.assign(process.env, JSON.parse(readFileSync(0, 'utf8')));
 // Reuse the launcher's Node executable directly, without a shell or a
 // second executable search in the evaluation directory.
 const result = spawnSync(

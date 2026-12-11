@@ -583,9 +583,25 @@ describe('GitHub Action Main', () => {
       }
     });
 
+    test('does not pass option-like filenames to the CLI as env-file options', async () => {
+      withInputs({ config: '--env-path=eval.yaml' });
+      mockGlob.sync.mockReturnValue(['--env-file=other.txt']);
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: '--env-file=other.txt' },
+      ]);
+      await run();
+      expect(mockExec.exec.mock.calls[0][1]).toEqual(
+        expect.arrayContaining([
+          './--env-file=other.txt',
+          './--env-path=eval.yaml',
+        ]),
+      );
+    });
+
     test('should load environment files quietly in precedence order', async () => {
       withInputs({
         'working-directory': 'evals',
+        prompts: '',
         'env-files': '.env, .env.local',
       });
       mockFs.existsSync.mockReturnValue(true);

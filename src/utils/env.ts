@@ -1,18 +1,47 @@
 import * as dotenv from 'dotenv';
+import * as fs from 'fs';
+import { devNull } from 'os';
+import * as path from 'path';
 import { ErrorCodes, PromptfooActionError } from './errors';
 
 // Protect the action's runner, auth, cache, and result policy, as well as
 // startup controls for npm, Git, and the interpreters used during evaluation.
 const FORBIDDEN_ENV_FILE_KEYS = new Set([
+  'ANTHROPIC_BASE_URL',
+  'API_HOST',
   'APPDATA',
   'AWS_CONFIG_FILE',
+  'AWS_CONTAINER_CREDENTIALS_FULL_URI',
+  'AWS_EC2_METADATA_SERVICE_ENDPOINT',
+  'AWS_ENDPOINT_URL',
   'AWS_SHARED_CREDENTIALS_FILE',
+  'AZURE_AI_PROJECT_URL',
+  'AZURE_API_BASE_URL',
+  'AZURE_API_HOST',
+  'AZURE_AUTHORITY_HOST',
+  'AZURE_CONTENT_SAFETY_ENDPOINT',
+  'AZURE_ENDPOINT',
+  'AZURE_OPENAI_API_BASE_URL',
+  'AZURE_OPENAI_API_HOST',
+  'AZURE_OPENAI_BASE_URL',
+  'AZURE_OPENAI_ENDPOINT',
   'BASH_ENV',
   'CI',
+  'COHERE_API_BASE_URL',
   'COMSPEC',
   'ENV',
+  'ESBUILD_BINARY_PATH',
+  'GOOGLE_API_BASE_URL',
+  'GOOGLE_API_HOST',
+  'GROQ_API_BASE_URL',
+  'HF_API_BASE_URL',
+  'HF_ENDPOINT',
+  'HF_INFERENCE_ENDPOINT',
   'HOME',
+  'HUGGINGFACE_API_BASE_URL',
   'LOCALAPPDATA',
+  'MISTRAL_API_BASE_URL',
+  'MISTRAL_API_HOST',
   'NODE_COMPILE_CACHE',
   'NODE_DEBUG',
   'NODE_DEBUG_NATIVE',
@@ -25,27 +54,39 @@ const FORBIDDEN_ENV_FILE_KEYS = new Set([
   'NODE_USE_ENV_PROXY',
   'NODE_USE_SYSTEM_CA',
   'NODE_V8_COVERAGE',
+  'OPENAI_API_BASE_URL',
+  'OPENAI_API_HOST',
+  'OPENAI_BASE_URL',
+  'PALM_API_HOST',
   'PATHEXT',
   'PERL5OPT',
   'PROMPTFOO_API_KEY',
+  'PROMPTFOO_CA_CERT_PATH',
   'PROMPTFOO_CLOUD_API_URL',
+  'PROMPTFOO_CLOUD_AUTH_HEADER',
   'PROMPTFOO_CONFIG_DIR',
   'PROMPTFOO_FAILED_TEST_EXIT_CODE',
+  'PROMPTFOO_INSECURE_SSL',
   'PROMPTFOO_PASS_RATE_THRESHOLD',
+  'PROMPTFOO_PYTHON',
   'PROMPTFOO_REMOTE_API_BASE_URL',
+  'PROMPTFOO_RUBY',
   'PYTHONEXECUTABLE',
   'PYTHONHOME',
   'PYTHONSTARTUP',
+  'REPLICATE_BASE_URL',
   'RUBYOPT',
   'SHELL',
   'SSL_CERT_DIR',
   'SSL_CERT_FILE',
   'USERPROFILE',
+  'VERTEX_API_HOST',
   'XDG_CONFIG_HOME',
 ]);
 
 const FORBIDDEN_ENV_FILE_PREFIXES = [
   'ACTIONS_',
+  'AWS_ENDPOINT_URL_',
   'DOTENV_',
   'DYLD_',
   'GITHUB_',
@@ -119,4 +160,51 @@ export function readEnvironmentFile(
   }
 
   return fileEnvironment;
+}
+
+// Prepare only the values that Promptfoo should receive after npm exits its
+// setup phase. Never apply checkout values to the action or the npm process.
+export function evaluationEnvironment(
+  workingDirectory: string,
+  envFiles: string,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const files = envFiles
+    .split(',')
+    .map((file) => file.trim())
+    .filter(Boolean)
+    .map((file) => path.join(workingDirectory, file));
+  const values: Record<string, string> = Object.create(null);
+
+  const defaultFile = path.join(workingDirectory, '.env');
+  const trustedPath = process.env.DOTENV_PATH ?? process.env.DOTENV_CONFIG_PATH;
+  if (!trustedPath) {
+    // Promptfoo can reload .env at startup and during eval. Use a single
+    // validated snapshot, even if the file appears or changes after this check.
+    values.DOTENV_PATH = devNull;
+    values.DOTENV_CONFIG_PATH = devNull;
+    if (!files.includes(defaultFile) && fs.existsSync(defaultFile)) {
+      for (const [key, value] of Object.entries(
+        readEnvironmentFile(defaultFile),
+      )) {
+        if (process.env[key] === undefined) {
+          values[platform === 'win32' ? key.toUpperCase() : key] = value;
+        }
+      }
+    }
+  }
+
+  for (const file of files) {
+    if (!fs.existsSync(file)) {
+      throw new PromptfooActionError(
+        `Environment file ${file} not found`,
+        ErrorCodes.ENV_FILE_NOT_FOUND,
+        `Make sure the file path is correct relative to ${workingDirectory}`,
+      );
+    }
+    for (const [key, value] of Object.entries(readEnvironmentFile(file))) {
+      values[platform === 'win32' ? key.toUpperCase() : key] = value;
+    }
+  }
+  return values;
 }

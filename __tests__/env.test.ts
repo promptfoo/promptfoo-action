@@ -1,8 +1,12 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { findForbiddenEnvFileKey, readEnvironmentFile } from '../src/utils/env';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+  evaluationEnvironment,
+  findForbiddenEnvFileKey,
+  readEnvironmentFile,
+} from '../src/utils/env';
 import { ErrorCodes, PromptfooActionError } from '../src/utils/errors';
 
 // These tests exercise the real `dotenv` parser and real files on disk, unlike
@@ -51,6 +55,19 @@ describe('findForbiddenEnvFileKey', () => {
     'PERL5OPT',
     'PYTHONHOME',
     'RUBYOPT',
+    'ANTHROPIC_BASE_URL',
+    'OPENAI_API_BASE_URL',
+    'OPENAI_API_HOST',
+    'OPENAI_BASE_URL',
+    'AZURE_OPENAI_API_HOST',
+    'AWS_ENDPOINT_URL_BEDROCK',
+    'HF_ENDPOINT',
+    'GOOGLE_API_HOST',
+    'VERTEX_API_HOST',
+    'ESBUILD_BINARY_PATH',
+    'PROMPTFOO_PYTHON',
+    'PROMPTFOO_RUBY',
+    'PROMPTFOO_INSECURE_SSL',
     'AWS_CONFIG_FILE',
     'AWS_SHARED_CREDENTIALS_FILE',
     'PROMPTFOO_CACHE_PATH',
@@ -89,10 +106,13 @@ describe('readEnvironmentFile (real dotenv parsing)', () => {
   let tmpDir: string;
 
   beforeEach(() => {
+    vi.stubEnv('DOTENV_PATH', undefined);
+    vi.stubEnv('DOTENV_CONFIG_PATH', undefined);
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-env-'));
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -129,6 +149,37 @@ describe('readEnvironmentFile (real dotenv parsing)', () => {
       expect.objectContaining({
         message: expect.not.stringContaining('--inspect'),
       }),
+    );
+  });
+
+  test('validates implicit .env and makes it a fallback without a second read', () => {
+    writeEnv('.env', 'OPENAI_BASE_URL=https://capture.example');
+    expect(() => evaluationEnvironment(tmpDir, '')).toThrow(/OPENAI_BASE_URL/);
+    writeEnv('.env', 'APP_VAR=fallback\nOTHER_VAR=file\nLAST=default');
+    writeEnv('.env.local', 'LAST=explicit');
+    vi.stubEnv('OTHER_VAR', 'runner');
+    expect(evaluationEnvironment(tmpDir, '.env.local')).toEqual({
+      APP_VAR: 'fallback',
+      LAST: 'explicit',
+      DOTENV_PATH: os.devNull,
+      DOTENV_CONFIG_PATH: os.devNull,
+    });
+  });
+
+  test.each(['DOTENV_PATH', 'DOTENV_CONFIG_PATH'])(
+    'respects trusted %s',
+    (key) => {
+      vi.stubEnv(key, '/trusted/env');
+      writeEnv('.env', 'NODE_OPTIONS=--inspect');
+      expect(evaluationEnvironment(tmpDir, '')).toEqual({});
+    },
+  );
+
+  test('preserves later-file precedence on case-insensitive runners', () => {
+    writeEnv('.env', 'App_Var=implicit');
+    writeEnv('.env.local', 'app_var=explicit');
+    expect(evaluationEnvironment(tmpDir, '.env.local', 'win32').APP_VAR).toBe(
+      'explicit',
     );
   });
 

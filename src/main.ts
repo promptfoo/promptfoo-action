@@ -14,7 +14,7 @@ import {
   setupCacheEnvironment,
 } from './utils/cache';
 import { extractFileDependencies } from './utils/config';
-import { readEnvironmentFile } from './utils/env';
+import { evaluationEnvironment } from './utils/env';
 import {
   ErrorCodes,
   formatErrorMessage,
@@ -280,26 +280,6 @@ export async function run(): Promise<void> {
       }
     }
 
-    // Validate the full set before applying any repository values. Assign in
-    // file order to preserve precedence on case-insensitive runners as well.
-    const fileEnvironments = envFiles
-      .split(',')
-      .map((file) => file.trim())
-      .filter(Boolean)
-      .map((file) => {
-        const filePath = path.join(workingDirectory, file);
-        if (!fs.existsSync(filePath)) {
-          throw new PromptfooActionError(
-            `Environment file ${filePath} not found`,
-            ErrorCodes.ENV_FILE_NOT_FOUND,
-            `Make sure the file path is correct relative to ${workingDirectory}`,
-          );
-        }
-        core.info(`Loading environment variables from ${filePath}`);
-        return readEnvironmentFile(filePath);
-      });
-    Object.assign(process.env, ...fileEnvironments);
-
     const providerInputs = {
       OPENAI_API_KEY: openaiApiKey,
       AZURE_OPENAI_API_KEY: azureApiKey,
@@ -522,6 +502,15 @@ export async function run(): Promise<void> {
       );
     }
 
+    const fileEnvironment = evaluationEnvironment(workingDirectory, envFiles);
+    for (const name of Object.keys(providerInputs)) {
+      if (providerOverrides[name]) {
+        delete fileEnvironment[name];
+      } else if (fileEnvironment[name]) {
+        core.setSecret(fileEnvironment[name]);
+      }
+    }
+
     // Set up caching environment for optimal performance
     core.startGroup('Setting up cache');
     const resolvedCachePath = cachePath
@@ -556,9 +545,20 @@ export async function run(): Promise<void> {
       workingDirectory,
       `output-${Date.now()}-${globalThis.crypto.randomUUID()}.json`,
     );
-    let promptfooArgs = ['eval', '-c', configPath, '-o', outputFile];
+    // Promptfoo scans argv for --env-file and --env-path before parsing options.
+    const fileArgument = (file: string) => file.replace(/^-/, './-');
+    let promptfooArgs = [
+      'eval',
+      '-c',
+      fileArgument(configPath),
+      '-o',
+      outputFile,
+    ];
     if (!useConfigPrompts && promptFiles.length > 0) {
-      promptfooArgs = promptfooArgs.concat(['--prompts', ...promptFiles]);
+      promptfooArgs = promptfooArgs.concat([
+        '--prompts',
+        ...promptFiles.map(fileArgument),
+      ]);
     }
     // Check if sharing is enabled and validate authentication upfront
     if (noShare) {
@@ -657,7 +657,12 @@ export async function run(): Promise<void> {
         workingDirectory,
         ...promptfooArgs,
       ],
-      { env, cwd: actionDirectory, ignoreReturnCode: true },
+      {
+        env,
+        input: Buffer.from(JSON.stringify(fileEnvironment)),
+        cwd: actionDirectory,
+        ignoreReturnCode: true,
+      },
     );
 
     // Promptfoo uses specific exit codes:

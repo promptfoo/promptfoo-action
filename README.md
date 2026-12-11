@@ -282,18 +282,36 @@ jobs:
           env-files: '.env,.env.test.local' # Load multiple .env files
 ```
 
-Files are loaded in the order listed. A later file overrides earlier files and existing workflow environment variables. Explicit provider inputs still take precedence when the action runs Promptfoo. The action masks supported provider credentials loaded from these files in workflow logs. Quoted values can span multiple lines, including when the runner sets `DOTENV_FAST=true`.
+When an evaluation runs, the action reads the files listed in `env-files` in
+order. Later files override earlier files and workflow environment variables.
+Explicit provider inputs take precedence. By default, `.env` in
+`working-directory` supplies missing values even when `env-files` is empty.
+List `.env` explicitly to give it precedence over workflow settings. Quoted
+values can span multiple lines.
 
-> **Security note:** The action validates all selected env files before applying any of their values. It rejects process and workflow controls such as `NODE_OPTIONS`, `PATH` (including lowercase aliases), `NPM_CONFIG_*`, `GIT_*`, `LD_*`, proxy settings, and Promptfoo's authentication, cache, and pass-rate settings. Application variables such as `NODE_ENV` and supported provider settings still pass through. Set trusted controls in the workflow's `env:` block:
->
-> ```yaml
->       - name: Run promptfoo evaluation
->         uses: promptfoo/promptfoo-action@v1
->         env:
->           HTTPS_PROXY: ${{ vars.HTTPS_PROXY }}
->         with:
->           config: 'promptfooconfig.yaml'
-> ```
+The action validates these files before authentication and passes their values
+to the evaluator after npm selects the CLI. It masks supported provider keys.
+It rejects known controls such as `NODE_OPTIONS`, `PATH`, `ESBUILD_BINARY_PATH`,
+`NPM_CONFIG_*`, `GIT_*`, proxy settings, provider endpoints, and Promptfoo's
+authentication, cache, interpreter, and pass-rate settings. Set trusted
+controls in the workflow environment.
+
+```yaml
+- name: Run promptfoo evaluation
+  uses: promptfoo/promptfoo-action@v1
+  env:
+    OPENAI_API_BASE_URL: ${{ vars.OPENAI_API_BASE_URL }}
+  with:
+    github-token: ${{ github.token }}
+    config: 'promptfooconfig.yaml'
+```
+
+Only run trusted configurations, providers, and scripts with credentials.
+Promptfoo can load additional files through `commandLineOptions.envPath` or
+workflow-supplied `DOTENV_PATH` / `DOTENV_CONFIG_PATH`. The action does not
+validate those sources. A workflow-supplied dotenv path replaces the implicit
+`.env` fallback. Use a current CLI version that honors these path settings
+to prevent a second read of the implicit file.
 
 ## Custom Provider Detection
 

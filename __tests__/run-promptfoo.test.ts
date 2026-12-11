@@ -27,7 +27,7 @@ test('runs the npm-selected CLI in the evaluation directory with its original ar
     writeFileSync(
       path.join(packageDirectory, 'cli.cjs'),
       `require('node:fs').writeFileSync('args.json', JSON.stringify(process.argv.slice(2)));
-process.exitCode = 100;`,
+process.exitCode = process.env.APP_VAR === 'validated' ? 100 : 1;`,
     );
 
     const args = ['eval', '-c', 'config with spaces.yaml', '--no-share'];
@@ -40,6 +40,7 @@ process.exitCode = 100;`,
       ],
       {
         cwd: trustedDirectory,
+        input: JSON.stringify({ APP_VAR: 'validated' }),
         env: { PATH: binDirectory },
         encoding: 'utf8',
       },
