@@ -41,3 +41,48 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts
       - name: Run Biome Check
         run: npm run biome:check
+  smoke:
+    name: Packaged action smoke test
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.x'
+      - run: npm install -g npm@12.2.3
+      - run: npm ci
+      - name: Prepare an echo evaluation with the installed CLI
+        id: fixture
+        run: |
+          version=$(node -p "require('./node_modules/promptfoo/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          cat > "$RUNNER_TEMP/promptfoo-smoke.yaml" <<'YAML'
+          prompts: [smoke]
+          providers: [echo]
+          tests:
+            - assert:
+                - type: equals
+                  value: smoke
+          YAML
+      - name: Run the committed action bundle
+        uses: ./
+        env:
+          npm_config_offline: 'true'
+          PROMPTFOO_DISABLE_TELEMETRY: '1'
+        with:
+          github-token: ${{ github.token }}
+          config: ${{ runner.temp }}/promptfoo-smoke.yaml
+          cache-path: ${{ runner.temp }}/promptfoo-smoke-cache
+          promptfoo-version: ${{ steps.fixture.outputs.version }}
+          force-run: true
+          fail-on-threshold: 100
+          no-share: true
+          no-cache: true
+          disable-comment: true
+      - name: Verify the action wrote its post-evaluation manifest
+        run: test -f "$RUNNER_TEMP/promptfoo-smoke-cache/.cache-manifest.json"
