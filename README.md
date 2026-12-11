@@ -293,6 +293,14 @@ variables, and assertion files. Config or dependency changes evaluate all prompt
 matched by the action inputs, or the config-defined prompts when overrides are
 disabled or no input files match.
 
+For explicitly named YAML, JSON, and JSONL test files in the checkout, the
+action also watches files referenced by each row's variables and assertions.
+It runs on any change if parsing fails or the files exceed 4 MiB in total.
+Test globs watch their static directory prefix. The action does not inspect
+glob matches, execute generators, or follow references recursively. Include
+additional dependencies in the action's `prompts` input and use
+`use-config-prompts: true` if those files should only trigger evaluation.
+
 If the workflow uses an `on.<event>.paths` filter, include these dependency
 paths there too; GitHub must start the workflow before the action can inspect
 changed files.

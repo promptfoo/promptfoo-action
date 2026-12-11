@@ -7,7 +7,7 @@ import { isDirectory } from './fs';
 
 interface PromptfooTestConfig {
   path?: string;
-  vars?: { [key: string]: string | { file?: string } };
+  vars?: string | string[] | { [key: string]: string | { file?: string } };
   assert?: Array<{ type?: string; value?: string | { file?: string } }>;
   [key: string]: unknown;
 }
@@ -168,11 +168,21 @@ export function extractFileDependencies(configPath: string): string[] {
     }
 
     // Extract test variable files
-    const extractVarFiles = (vars?: { [key: string]: unknown }): void => {
+    const extractVarFiles = (
+      vars: PromptfooTestConfig['vars'],
+      visit: (url: string) => void,
+      varsBase: string,
+    ): void => {
       if (!vars) return;
+      if (typeof vars === 'string' || Array.isArray(vars)) {
+        for (const source of Array.isArray(vars) ? vars : [vars]) {
+          watchTestSource(source, varsBase);
+        }
+        return;
+      }
       for (const value of Object.values(vars)) {
         if (typeof value === 'string' && value.startsWith('file://')) {
-          processFileUrl(value);
+          visit(value);
         } else if (
           typeof value === 'object' &&
           value !== null &&
@@ -192,7 +202,8 @@ export function extractFileDependencies(configPath: string): string[] {
 
     // Extract assert files
     const extractAssertFiles = (
-      asserts?: Array<{ type?: string; value?: unknown }>,
+      asserts: PromptfooTestConfig['assert'],
+      visit: (url: string) => void,
     ): void => {
       if (!asserts) return;
       for (const assert of asserts) {
@@ -200,7 +211,7 @@ export function extractFileDependencies(configPath: string): string[] {
           typeof assert.value === 'string' &&
           assert.value.startsWith('file://')
         ) {
-          processFileUrl(assert.value);
+          visit(assert.value);
         } else if (
           typeof assert.value === 'object' &&
           assert.value !== null &&
@@ -218,7 +229,10 @@ export function extractFileDependencies(configPath: string): string[] {
       }
     };
 
-    const watchTestPath = (filePath: string): void => {
+    const watchTestPath = (
+      filePath: string,
+      base: string,
+    ): string | undefined => {
       if (/\{[{%#]/.test(filePath)) {
         dependencies.add(`${cwd}${path.sep}`);
         return;
@@ -233,17 +247,22 @@ export function extractFileDependencies(configPath: string): string[] {
           ? filePath
           : globPath.slice(0, globPath.lastIndexOf('/', magic) + 1) || '.';
       const absolutePath = resolveConfigDependency(
-        watchPath,
+        watchPath && path.resolve(base, watchPath),
         'test dependency',
       );
       if (absolutePath) {
-        dependencies.add(
-          magic === -1 ? absolutePath : path.join(absolutePath, './'),
-        );
+        if (magic === -1) {
+          dependencies.add(absolutePath);
+          return absolutePath;
+        }
+        dependencies.add(path.join(absolutePath, './'));
       }
     };
 
-    const watchTestSource = (source: string): void => {
+    const watchTestSource = (
+      source: string,
+      base = configDir,
+    ): string | undefined => {
       let filePath = source.replace(/^file:\/\//, '');
       if (filePath.includes('://')) {
         return;
@@ -264,18 +283,74 @@ export function extractFileDependencies(configPath: string): string[] {
       ) {
         filePath = filePath.slice(0, selector);
       }
-      watchTestPath(filePath);
+      return watchTestPath(filePath, base);
     };
 
     const extractInlineTest = (test: PromptfooTestConfig): void => {
-      extractVarFiles(test.vars);
-      extractAssertFiles(test.assert);
+      extractVarFiles(test.vars, processFileUrl, configDir);
+      extractAssertFiles(test.assert, processFileUrl);
+    };
+
+    // Inspect only concrete, declarative files. Never execute a generator or
+    // follow a nested reference to determine whether an evaluation can skip.
+    let remainingBytes = 4 * 1024 * 1024;
+    const inspectTestFile = (
+      file: string | undefined,
+      rowRelative: boolean,
+    ): void => {
+      if (
+        !file ||
+        !/\.(?:ya?ml|jsonl?)$/i.test(file) ||
+        !isPathInside(cwd, file) ||
+        !fs.existsSync(file)
+      ) {
+        return;
+      }
+      try {
+        const real = fs.realpathSync(file);
+        if (!isPathInside(cwd, real)) {
+          throw new Error('Test source resolves outside the workspace');
+        }
+        dependencies.add(real);
+        const stats = fs.statSync(real);
+        remainingBytes -= stats.size;
+        if (!stats.isFile() || remainingBytes < 0) {
+          throw new Error('Cannot safely inspect test source');
+        }
+        const content = fs.readFileSync(real, 'utf8');
+        const rows = /\.jsonl$/i.test(file)
+          ? content
+              .split('\n')
+              .filter((line) => line.trim())
+              .map((line) => JSON.parse(line))
+          : loadYaml(content, {
+              schema: CORE_SCHEMA.withTags(mergeTag),
+              maxAliases: 0,
+            });
+        // Mapping values and assertions use the suite directory. A vars
+        // filename or filename list in YAML and list-form tests uses the row.
+        const varsBase = rowRelative ? path.dirname(file) : configDir;
+        for (const row of (Array.isArray(rows)
+          ? rows
+          : [rows]) as PromptfooTestConfig[]) {
+          extractVarFiles(row.vars, watchTestSource, varsBase);
+          extractAssertFiles(row.assert, watchTestSource);
+        }
+      } catch {
+        core.warning(
+          'Cannot inspect a test file. Running the evaluation on any change.',
+        );
+        dependencies.add(`${cwd}${path.sep}`);
+      }
     };
 
     const { defaultTest, tests } = config;
     if (typeof defaultTest === 'string') {
       if (defaultTest.startsWith('file://')) {
-        watchTestPath(defaultTest.slice('file://'.length));
+        inspectTestFile(
+          watchTestPath(defaultTest.slice('file://'.length), configDir),
+          false,
+        );
       }
     } else if (defaultTest) {
       extractInlineTest(defaultTest);
@@ -283,9 +358,12 @@ export function extractFileDependencies(configPath: string): string[] {
 
     for (const test of Array.isArray(tests) ? tests : [tests]) {
       if (typeof test === 'string') {
-        watchTestSource(test);
+        inspectTestFile(
+          watchTestSource(test),
+          Array.isArray(tests) || /\.ya?ml$/i.test(test),
+        );
       } else if (test && typeof test.path === 'string') {
-        watchTestSource(test.path);
+        inspectTestFile(watchTestSource(test.path), false);
       } else if (test) {
         extractInlineTest(test);
       }

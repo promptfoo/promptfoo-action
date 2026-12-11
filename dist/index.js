@@ -40581,11 +40581,17 @@ function extractFileDependencies(configPath) {
         }
       }
     }
-    const extractVarFiles = (vars) => {
+    const extractVarFiles = (vars, visit, varsBase) => {
       if (!vars) return;
+      if (typeof vars === "string" || Array.isArray(vars)) {
+        for (const source of Array.isArray(vars) ? vars : [vars]) {
+          watchTestSource(source, varsBase);
+        }
+        return;
+      }
       for (const value of Object.values(vars)) {
         if (typeof value === "string" && value.startsWith("file://")) {
-          processFileUrl(value);
+          visit(value);
         } else if (typeof value === "object" && value !== null && "file" in value && typeof value.file === "string") {
           const absolutePath = resolveConfigDependency(
             value.file,
@@ -40597,11 +40603,11 @@ function extractFileDependencies(configPath) {
         }
       }
     };
-    const extractAssertFiles = (asserts) => {
+    const extractAssertFiles = (asserts, visit) => {
       if (!asserts) return;
       for (const assert of asserts) {
         if (typeof assert.value === "string" && assert.value.startsWith("file://")) {
-          processFileUrl(assert.value);
+          visit(assert.value);
         } else if (typeof assert.value === "object" && assert.value !== null && "file" in assert.value && typeof assert.value.file === "string") {
           const absolutePath = resolveConfigDependency(
             assert.value.file,
@@ -40613,7 +40619,7 @@ function extractFileDependencies(configPath) {
         }
       }
     };
-    const watchTestPath = (filePath) => {
+    const watchTestPath = (filePath, base) => {
       if (/\{[{%#]/.test(filePath)) {
         dependencies.add(`${cwd}${path6.sep}`);
         return;
@@ -40622,16 +40628,18 @@ function extractFileDependencies(configPath) {
       const magic = globPath.search(/[*?[{]/);
       const watchPath = magic === -1 ? filePath : globPath.slice(0, globPath.lastIndexOf("/", magic) + 1) || ".";
       const absolutePath = resolveConfigDependency(
-        watchPath,
+        watchPath && path6.resolve(base, watchPath),
         "test dependency"
       );
       if (absolutePath) {
-        dependencies.add(
-          magic === -1 ? absolutePath : path6.join(absolutePath, "./")
-        );
+        if (magic === -1) {
+          dependencies.add(absolutePath);
+          return absolutePath;
+        }
+        dependencies.add(path6.join(absolutePath, "./"));
       }
     };
-    const watchTestSource = (source) => {
+    const watchTestSource = (source, base = configDir) => {
       let filePath = source.replace(/^file:\/\//, "");
       if (filePath.includes("://")) {
         return;
@@ -40646,25 +40654,64 @@ function extractFileDependencies(configPath) {
       if (selector > 1 && /\.(?:py|[cm]?[jt]s)$/.test(filePath.slice(0, selector))) {
         filePath = filePath.slice(0, selector);
       }
-      watchTestPath(filePath);
+      return watchTestPath(filePath, base);
     };
     const extractInlineTest = (test) => {
-      extractVarFiles(test.vars);
-      extractAssertFiles(test.assert);
+      extractVarFiles(test.vars, processFileUrl, configDir);
+      extractAssertFiles(test.assert, processFileUrl);
+    };
+    let remainingBytes = 4 * 1024 * 1024;
+    const inspectTestFile = (file, rowRelative) => {
+      if (!file || !/\.(?:ya?ml|jsonl?)$/i.test(file) || !isPathInside(cwd, file) || !fs6.existsSync(file)) {
+        return;
+      }
+      try {
+        const real = fs6.realpathSync(file);
+        if (!isPathInside(cwd, real)) {
+          throw new Error("Test source resolves outside the workspace");
+        }
+        dependencies.add(real);
+        const stats = fs6.statSync(real);
+        remainingBytes -= stats.size;
+        if (!stats.isFile() || remainingBytes < 0) {
+          throw new Error("Cannot safely inspect test source");
+        }
+        const content = fs6.readFileSync(real, "utf8");
+        const rows = /\.jsonl$/i.test(file) ? content.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line)) : load(content, {
+          schema: CORE_SCHEMA.withTags(mergeTag),
+          maxAliases: 0
+        });
+        const varsBase = rowRelative ? path6.dirname(file) : configDir;
+        for (const row of Array.isArray(rows) ? rows : [rows]) {
+          extractVarFiles(row.vars, watchTestSource, varsBase);
+          extractAssertFiles(row.assert, watchTestSource);
+        }
+      } catch {
+        warning(
+          "Cannot inspect a test file. Running the evaluation on any change."
+        );
+        dependencies.add(`${cwd}${path6.sep}`);
+      }
     };
     const { defaultTest, tests } = config2;
     if (typeof defaultTest === "string") {
       if (defaultTest.startsWith("file://")) {
-        watchTestPath(defaultTest.slice("file://".length));
+        inspectTestFile(
+          watchTestPath(defaultTest.slice("file://".length), configDir),
+          false
+        );
       }
     } else if (defaultTest) {
       extractInlineTest(defaultTest);
     }
     for (const test of Array.isArray(tests) ? tests : [tests]) {
       if (typeof test === "string") {
-        watchTestSource(test);
+        inspectTestFile(
+          watchTestSource(test),
+          Array.isArray(tests) || /\.ya?ml$/i.test(test)
+        );
       } else if (test && typeof test.path === "string") {
-        watchTestSource(test.path);
+        inspectTestFile(watchTestSource(test.path), false);
       } else if (test) {
         extractInlineTest(test);
       }
