@@ -1,12 +1,15 @@
 import * as core from '@actions/core';
 import * as fs from 'fs';
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 import { CORE_SCHEMA, load as loadYaml, mergeTag } from 'js-yaml';
 import * as path from 'path';
 import { isDirectory } from './fs';
 
+type Provider = string | { id?: string; [key: string]: unknown };
+
 export interface PromptfooConfig {
-  providers?: string | Array<string | { id?: string; [key: string]: unknown }>;
+  providers?: string | Provider[];
+  targets?: string | Provider[];
   prompts?: Array<string | { file?: string; [key: string]: unknown }>;
   tests?: Array<{
     vars?: { [key: string]: string | { file?: string } };
@@ -27,6 +30,14 @@ function isPathInside(baseDir: string, targetPath: string): boolean {
       !relativePath.startsWith(`..${path.sep}`) &&
       !path.isAbsolute(relativePath))
   );
+}
+
+function providerReference(provider: Provider): string | undefined {
+  if (typeof provider === 'string') return provider;
+  if (typeof provider?.id === 'string') return provider.id;
+  // A single-key provider map loads the key even when its options override id.
+  const keys = Object.keys(provider ?? {});
+  return keys.length === 1 ? keys[0] : undefined;
 }
 
 function providerFilePath(fileUrl: string): string {
@@ -167,21 +178,11 @@ export function extractFileDependencies(configPath: string): string[] {
       }
     };
 
-    // Extract provider files
-    if (config.providers) {
-      const providers =
-        typeof config.providers === 'string'
-          ? [config.providers]
-          : config.providers;
-      for (const provider of providers) {
-        if (typeof provider === 'string' && provider.startsWith('file://')) {
-          processFileUrl(provider, true);
-        } else if (
-          typeof provider === 'object' &&
-          provider.id?.startsWith('file://')
-        ) {
-          processFileUrl(provider.id, true);
-        }
+    const providers = config.providers ?? config.targets ?? [];
+    for (const provider of Array.isArray(providers) ? providers : [providers]) {
+      const reference = providerReference(provider);
+      if (reference?.startsWith('file://')) {
+        processFileUrl(reference, true);
       }
     }
 

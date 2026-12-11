@@ -1,6 +1,6 @@
 import * as core from '@actions/core';
 import * as fs from 'fs';
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 import type { Mock } from 'vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractFileDependencies } from '../../src/utils/config';
@@ -19,7 +19,7 @@ vi.mock('fs', async () => {
     },
   };
 });
-vi.mock('glob');
+vi.mock('glob/raw');
 
 describe('extractFileDependencies', () => {
   const mockFs = fs as unknown as {
@@ -102,6 +102,32 @@ providers:
     const deps = extractFileDependencies('/test/config/promptfooconfig.yaml');
 
     expect(deps).toEqual(['../config/providers/provider.py']);
+  });
+
+  it('watches target map keys without treating nested ids as file paths', () => {
+    mockFs.readFileSync.mockReturnValue(`
+targets:
+  - file://custom.py:call:
+      id: file://alias.js
+  - openai:gpt-4:
+      id: file://remote-alias.js
+`);
+    expect(
+      extractFileDependencies('/test/config/promptfooconfig.yaml'),
+    ).toEqual(['../config/custom.py']);
+  });
+
+  it('keeps valid provider dependencies alongside malformed entries', () => {
+    mockFs.readFileSync.mockReturnValue(`
+providers:
+  - null
+  - file://provider.js
+  - file://not-a-provider.js: {}
+    label: invalid-map
+`);
+    expect(
+      extractFileDependencies('/test/config/promptfooconfig.yaml'),
+    ).toEqual(['../config/provider.js']);
   });
 
   it('should preserve an absolute provider inside the repository', () => {

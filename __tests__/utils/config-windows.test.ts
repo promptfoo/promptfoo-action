@@ -11,7 +11,7 @@ vi.mock('fs', () => ({
   readFileSync: vi.fn(),
   statSync: () => ({ isDirectory: () => false }),
 }));
-vi.mock('glob', () => ({ hasMagic: () => false }));
+vi.mock('glob/raw', () => ({ hasMagic: () => false }));
 
 const originalPlatform = process.platform;
 

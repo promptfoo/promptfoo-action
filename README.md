@@ -301,7 +301,12 @@ changed files.
    providers:
      - file://custom_provider.py
      - id: file://providers/my_provider.js
+     - file://providers/custom.py:call:
+         id: custom
    ```
+
+   In the last entry, the action watches `providers/custom.py`. The same
+   rules apply when the config uses `targets` in place of `providers`.
 
 2. **Wildcard patterns:**
    ```yaml
