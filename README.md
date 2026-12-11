@@ -24,13 +24,19 @@ This action supports multiple GitHub event types:
 - **Manual Trigger** (`workflow_dispatch`) - Uses a supplied file list or a git
   comparison against a base ref and writes a workflow summary.
 
-The action normally evaluates changed files matching the configured `prompts`
-globs. It evaluates all current matches if a monitored prompt is deleted or
-moved outside those globs, the config or a detected dependency changes, or
-change detection is unavailable. If there are no remaining matches or
-`use-config-prompts` is enabled, the evaluation uses the prompts in `config`.
-Paths passed through `--prompts` must resolve inside the checkout, including
-symlink targets. The action evaluates only the current checkout.
+If change detection is unavailable, the action evaluates all files matching the
+configured `prompts` globs. The action evaluates only the current checkout; it
+does not run separate base and head evaluations.
+
+Renames count as changes to both names. With `use-config-prompts` enabled,
+a changed path that matches `prompts` but is missing from the checkout still
+triggers evaluation of the prompts in `config`. In the default override mode,
+deleting a prompt alone does not trigger evaluation unless the config or a
+dependency also changed. Only existing changed prompts become overrides.
+
+Missing paths are matched by name using Node.js
+`path.matchesGlob`, so symlink aliases and backslash escapes may match
+differently from filesystem glob expansion.
 
 For `pull_request_target`, use extra care with checkout configuration and
 credentials. Do not execute untrusted pull request code with a privileged token.
@@ -190,8 +196,8 @@ jobs:
 When triggered manually:
 
 - If `files` is provided, those paths are treated as the changed-file set.
-- A listed path matching `prompts` that is missing from the checkout is
-  treated as a deletion.
+- Only changed files that also match `prompts` are passed through
+  `--prompts`.
 - If `base` is provided, the action compares that ref with `HEAD`. Git-based
   comparisons preserve each filename, including accented characters, tabs,
   and line breaks. The manual `files` input accepts one path per line.

@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simpleGit } from 'simple-git';
-import { expect, test, vi } from 'vitest';
-import { changedFilesBetween } from '../src/utils/git';
+import { expect, test } from 'vitest';
+import { changedPathsBetween } from '../src/utils/git';
 
 test('compares push revisions and a configured base against HEAD', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'promptfoo-action-git-'));
@@ -36,52 +36,20 @@ test('compares push revisions and a configured base against HEAD', async () => {
     const after = git('rev-parse', 'HEAD');
 
     const client = simpleGit(dir);
-    expect(await changedFilesBetween(client, before, after)).toEqual([
-      { filename: 'café.txt' },
+    expect(await changedPathsBetween(client, before, after)).toEqual([
+      'café.txt',
     ]);
-    expect(await changedFilesBetween(client, 'HEAD^', 'HEAD')).toEqual([
-      { filename: 'café.txt' },
+    expect(await changedPathsBetween(client, 'HEAD^', 'HEAD')).toEqual([
+      'café.txt',
     ]);
 
-    git('mv', 'café.txt', 'renamed.txt');
+    git('mv', 'café.txt', 'archived.md');
     commit('Rename prompt');
-    expect(await changedFilesBetween(client, after, 'HEAD')).toEqual([
-      {
-        filename: 'renamed.txt',
-        previous_filename: 'café.txt',
-        status: 'renamed',
-      },
+    expect(await changedPathsBetween(client, after, 'HEAD')).toEqual([
+      'archived.md',
+      'café.txt',
     ]);
-
-    git('rm', 'renamed.txt');
-    commit('Delete prompt');
-    expect(await changedFilesBetween(client, 'HEAD^', 'HEAD')).toEqual([
-      { filename: 'renamed.txt', status: 'removed' },
-    ]);
-    expect(await changedFilesBetween(client, 'HEAD', 'HEAD')).toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
-test('reads a copy without reporting the old path as removed', async () => {
-  const client = simpleGit();
-  vi.spyOn(client, 'diff').mockResolvedValue(
-    'C100\0original.txt\0copy.txt\0M100\0modified.txt\0',
-  );
-  expect(await changedFilesBetween(client, 'main', 'HEAD')).toEqual([
-    { filename: 'copy.txt' },
-    { filename: 'modified.txt' },
-  ]);
-});
-
-test.each(['M\0truncated.txt', 'invalid\0file.txt\0', 'R100\0source.txt\0'])(
-  'rejects malformed Git diff data',
-  async (output) => {
-    const client = simpleGit();
-    vi.spyOn(client, 'diff').mockResolvedValue(output);
-    await expect(changedFilesBetween(client, 'main', 'HEAD')).rejects.toThrow(
-      /Git diff returned/,
-    );
-  },
-);
