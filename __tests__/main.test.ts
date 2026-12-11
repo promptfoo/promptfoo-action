@@ -96,6 +96,7 @@ vi.mock('fs', async () => {
     readFileSync: vi.fn(),
     existsSync: vi.fn(),
     unlinkSync: vi.fn(),
+    realpathSync: vi.fn(),
     promises: {
       access: vi.fn(),
       writeFile: vi.fn(),
@@ -103,8 +104,8 @@ vi.mock('fs', async () => {
     },
   };
 });
-vi.mock('glob', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('glob')>()),
+vi.mock('glob/raw', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('glob/raw')>()),
   sync: vi.fn(),
 }));
 vi.mock('dotenv');
@@ -132,10 +133,11 @@ const mockFs = fs as unknown as {
   readFileSync: MockedFunction<typeof fs.readFileSync>;
   existsSync: MockedFunction<typeof fs.existsSync>;
   unlinkSync: MockedFunction<typeof fs.unlinkSync>;
+  realpathSync: MockedFunction<typeof fs.realpathSync>;
 };
 
 // Import glob after mocking to get the mocked version
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 
 const mockGlob = glob as unknown as {
   sync: MockedFunction<typeof glob.sync>;
@@ -234,6 +236,7 @@ function setupCommonMocks(): MockOctokit {
     configurable: true,
   });
 
+  mockFs.realpathSync.mockImplementation((file) => String(file));
   // Setup file system mocks
   mockFs.readFileSync.mockReturnValue(
     JSON.stringify({
@@ -447,7 +450,8 @@ describe('GitHub Action Main', () => {
     test.each(['shared', 'evals/local'])(
       'should detect a deletion under %s in a mixed-root brace glob',
       async (removedDirectory) => {
-        const realGlob = await vi.importActual<typeof import('glob')>('glob');
+        const realGlob =
+          await vi.importActual<typeof import('glob/raw')>('glob/raw');
         const root = actualFs.mkdtempSync(
           path.join(tmpdir(), 'mixed-prompt-glob-'),
         );
@@ -611,32 +615,70 @@ describe('GitHub Action Main', () => {
       );
     });
 
-    test('should reject a selected prompt with a line break before invoking the CLI', async () => {
-      const filename = 'prompts/bad\nname.txt';
-      mockOctokit.paginate.mockResolvedValue([{ filename }]);
-      mockGlob.sync.mockReturnValue([filename]);
+    test.each([
+      ['../outside.txt', '../outside.txt'],
+      ['prompts/link.txt', '../outside.txt'],
+      ['..', '..'],
+    ])(
+      'rejects an escaping prompt match %s during a dependency run',
+      async (match, target) => {
+        mockOctokit.paginate.mockResolvedValue([
+          { filename: 'tests/cases.yaml' },
+        ]);
+        mockConfig.extractFileDependencies.mockReturnValue([
+          'tests/cases.yaml',
+        ]);
+        mockGlob.sync.mockReturnValue([match]);
+        mockFs.realpathSync.mockImplementation((file) =>
+          file === process.cwd() ? String(file) : path.resolve(target),
+        );
+
+        await run();
+
+        expect(mockExec.exec).not.toHaveBeenCalled();
+        expect(mockCore.setFailed).toHaveBeenCalledWith(
+          expect.stringContaining(
+            'Prompt files must stay within the repository workspace',
+          ),
+        );
+      },
+    );
+
+    test.each(['prompt[12].txt', 'script.js:entry', 'prompt\nfile.txt'])(
+      'rejects a matched name that Promptfoo would reinterpret as syntax: %j',
+      async (file) => {
+        mockGlob.sync.mockReturnValue([file]);
+
+        await run();
+
+        expect(mockExec.exec).not.toHaveBeenCalled();
+        expect(mockCore.setFailed).toHaveBeenCalledWith(
+          expect.stringContaining('interpreted as Promptfoo path syntax'),
+        );
+      },
+    );
+
+    test('passes flag-like and scheme-like filenames as paths', async () => {
+      mockGlob.sync.mockReturnValue(['--share.txt', 'exec:prompt.txt']);
 
       await run();
 
-      expect(mockCore.setFailed).toHaveBeenCalledWith(
-        expect.stringContaining(
-          'A selected prompt filename contains a line break',
-        ),
+      expect(mockExec.exec.mock.calls[0][1]).toEqual(
+        expect.arrayContaining(['./--share.txt', './exec:prompt.txt']),
       );
-      expect(mockExec.exec).not.toHaveBeenCalled();
     });
 
-    test('should pass a leading dash in a prompt filename as a path', async () => {
-      withInputs({ prompts: '*.txt' });
-      mockOctokit.paginate.mockResolvedValue([{ filename: '--help.txt' }]);
-      mockGlob.sync.mockReturnValue(['--help.txt']);
+    test('summarizes long prompt lists in evaluation comments', async () => {
+      mockGlob.sync.mockReturnValue(
+        Array.from({ length: 12 }, (_, index) => `prompts/prompt-${index}.txt`),
+      );
 
       await run();
 
-      expect(mockExec.exec).toHaveBeenCalledWith(
-        'npx',
-        expect.arrayContaining(['--prompts', './--help.txt']),
-        expect.any(Object),
+      expect(mockOctokit.rest.issues.createComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          body: expect.stringContaining('prompts/prompt-9.txt and 2 more.'),
+        }),
       );
     });
 
@@ -664,6 +706,9 @@ describe('GitHub Action Main', () => {
         { filename: 'prompts/[draft]/removed.txt', status: 'removed' },
       ]);
       mockGlob.sync.mockReturnValue(['prompts/[draft]/remaining.txt']);
+      mockCore.getBooleanInput.mockImplementation(
+        (name) => name === 'use-config-prompts',
+      );
 
       await run();
 
@@ -692,7 +737,7 @@ describe('GitHub Action Main', () => {
       },
     );
 
-    test.each([...new Set([process.platform, 'darwin'])])(
+    test.each(['linux', 'darwin', 'win32'])(
       'should mirror %s case folding for deleted prompt paths',
       async (platform) => {
         const originalPlatform = process.platform;

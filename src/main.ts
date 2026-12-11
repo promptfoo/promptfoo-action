@@ -3,7 +3,7 @@ import * as exec from '@actions/exec';
 import * as github from '@actions/github';
 import * as dotenv from 'dotenv';
 import * as fs from 'fs';
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 import { braceExpand, Minimatch } from 'minimatch';
 import * as path from 'path';
 import type { EvaluateResult, OutputFile } from 'promptfoo';
@@ -40,6 +40,15 @@ function toRepositoryPath(filePath: string): string {
   return filePath.split(path.sep).join('/');
 }
 
+function isOutside(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return (
+    relative === '..' ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  );
+}
+
 function hasRemovedPrompt(
   removedPaths: Set<string>,
   patterns: string[],
@@ -47,6 +56,18 @@ function hasRemovedPrompt(
   workingDirectory: string,
   configRepositoryPath: string,
 ): boolean {
+  const removed = Array.from(removedPaths, (filename) =>
+    path.resolve(workspaceRoot, filename),
+  ).filter(
+    (absolute) =>
+      !isOutside(workspaceRoot, absolute) &&
+      toRepositoryPath(path.relative(workspaceRoot, absolute)) !==
+        configRepositoryPath,
+  );
+  if (removed.length === 0) {
+    return false;
+  }
+
   // Share glob.sync's matcher and pattern optimization. Resolve relative
   // patterns under a literal working directory before simplifying "..".
   const options = {
@@ -60,8 +81,8 @@ function hasRemovedPrompt(
   });
   const matchers: Minimatch[] = [];
   const traversalVariants = new Set<string>();
+  // If we cannot enumerate the variants safely, run all remaining prompts.
   const maxVariants = 256;
-  let matchingCapped = false;
   for (const pattern of patterns) {
     // A brace in the first component can introduce an absolute alternative.
     // Anchor each such alternative separately, without expanding braces twice.
@@ -75,8 +96,7 @@ function hasRemovedPrompt(
       braceExpandMax: maxVariants + 1,
     });
     if (alternatives.length > maxVariants) {
-      matchingCapped = true;
-      break;
+      return true;
     }
     for (const alternative of alternatives) {
       const source = path.isAbsolute(alternative)
@@ -102,8 +122,7 @@ function hasRemovedPrompt(
   let processedVariants = 0;
   for (const variant of traversalVariants) {
     if (++processedVariants > maxVariants) {
-      matchingCapped = true;
-      break;
+      return true;
     }
     if (globstarParent.test(variant)) {
       traversalVariants.add(variant.replace(globstarParent, '$1**'));
@@ -113,26 +132,10 @@ function hasRemovedPrompt(
     }
   }
 
-  for (const filename of removedPaths) {
-    const absoluteFile = path.resolve(workspaceRoot, filename);
-    const repositoryFile = path.relative(workspaceRoot, absoluteFile);
-    if (
-      toRepositoryPath(repositoryFile) === configRepositoryPath ||
-      repositoryFile === '..' ||
-      repositoryFile.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(repositoryFile)
-    ) {
-      continue;
-    }
-
-    if (
-      matchingCapped ||
-      matchers.some((matcher) => matcher.match(toRepositoryPath(absoluteFile)))
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return removed.some((absolute) => {
+    const file = toRepositoryPath(absolute);
+    return matchers.some((matcher) => matcher.match(file));
+  });
 }
 
 /**
@@ -582,15 +585,13 @@ export async function run(): Promise<void> {
       }
     }
 
-    const evaluatedAfterPromptRemoval =
-      removedPaths.size > 0 &&
-      hasRemovedPrompt(
-        removedPaths,
-        promptFilesGlobs,
-        workspaceRoot,
-        workingDirectory,
-        configRepositoryPath,
-      );
+    const evaluatedAfterPromptRemoval = hasRemovedPrompt(
+      removedPaths,
+      promptFilesGlobs,
+      workspaceRoot,
+      workingDirectory,
+      configRepositoryPath,
+    );
     if (evaluatedAfterPromptRemoval) {
       core.warning(
         'A monitored prompt was removed or moved outside the configured prompt globs. Processing all remaining matching prompt files.',
@@ -632,18 +633,6 @@ export async function run(): Promise<void> {
       .map(([, prompt]) => prompt);
 
     if (
-      promptFiles.some((file) =>
-        ['\r', '\n', '\0'].some((char) => file.includes(char)),
-      )
-    ) {
-      throw new PromptfooActionError(
-        'A selected prompt filename contains a line break or NUL byte',
-        ErrorCodes.INVALID_CONFIGURATION,
-        'Rename the prompt file before running the evaluation',
-      );
-    }
-
-    if (
       !forceRun &&
       promptFiles.length < 1 &&
       !evaluateAllPrompts &&
@@ -655,11 +644,41 @@ export async function run(): Promise<void> {
       return;
     }
 
+    const evaluationPrompts = useConfigPrompts ? [] : promptFiles;
+    if (evaluationPrompts.length > 0) {
+      const realWorkspace = fs.realpathSync(workspaceRoot);
+      for (const file of evaluationPrompts) {
+        const absolute = path.resolve(workingDirectory, file);
+        if (
+          file.includes('\0') ||
+          /[\r\n]/.test(file) ||
+          /\.(?:[cm]?[jt]s|py|go|rb):/i.test(file) ||
+          glob.hasMagic(absolute, { windowsPathsNoEscape: true })
+        ) {
+          throw new PromptfooActionError(
+            'A matched prompt filename can be interpreted as Promptfoo path syntax',
+            ErrorCodes.INVALID_CONFIGURATION,
+            'Use prompt filenames without line breaks, function selectors, or glob syntax.',
+          );
+        }
+        if (
+          isOutside(workspaceRoot, absolute) ||
+          isOutside(realWorkspace, fs.realpathSync(absolute))
+        ) {
+          throw new PromptfooActionError(
+            'Prompt files must stay within the repository workspace',
+            ErrorCodes.INVALID_CONFIGURATION,
+            'Configure prompt globs and symlinks that resolve inside the checkout.',
+          );
+        }
+      }
+    }
+
     if (forceRun) {
       core.info('Force run enabled - running evaluation regardless of changes');
     }
 
-    if (evaluateAllPrompts) {
+    if (evaluateAllPrompts && !useConfigPrompts) {
       core.info(
         `Processing all matching prompt files: ${promptFiles.join(', ')}`,
       );
@@ -700,12 +719,11 @@ export async function run(): Promise<void> {
       `output-${Date.now()}-${globalThis.crypto.randomUUID()}.json`,
     );
     let promptfooArgs = ['eval', '-c', configPath, '-o', outputFile];
-    const evaluationPrompts = useConfigPrompts ? [] : promptFiles;
     if (evaluationPrompts.length > 0) {
       promptfooArgs = promptfooArgs.concat([
         '--prompts',
         ...evaluationPrompts.map((file) =>
-          file.startsWith('-') ? `./${file}` : file,
+          file.replace(/^(?=-|exec:|file:\/\/)/, './'),
         ),
       ]);
     }
@@ -925,9 +943,11 @@ export async function run(): Promise<void> {
 
     // Comment on PR or output results
     if (isPullRequest && pullRequestNumber && !disableComment) {
+      const listedPrompts = evaluationPrompts.slice(0, 10).join(', ');
+      const remainingPrompts = evaluationPrompts.length - 10;
       const promptDescription =
         evaluationPrompts.length > 0
-          ? `LLM prompts were evaluated in these files: ${evaluationPrompts.join(', ')}`
+          ? `LLM prompts were evaluated in these files: ${listedPrompts}${remainingPrompts > 0 ? ` and ${remainingPrompts} more` : ''}.`
           : `LLM prompts were evaluated from the config${evaluatedAfterPromptRemoval && promptFiles.length === 0 ? ' (no prompt files remain)' : ''}.`;
       let body = `⚠️ ${promptDescription}
 

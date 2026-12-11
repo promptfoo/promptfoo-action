@@ -37,12 +37,12 @@
     "dotenv": "^18.0.1",
     "glob": "^14.0.6",
     "js-yaml": "^5.2.3",
-    "minimatch": "^11.0.5",
+    "minimatch": "^11.0.10",
     "simple-git": "^4.1.0"
   },
   "overrides": {
     "promptfoo@0.126.0": {
-      "@hono/node-server": "2.1.9"
+      "@hono/node-server": "2.1.11"
     },
     "uuid": "^14.0.0"
   },

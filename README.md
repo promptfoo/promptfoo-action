@@ -24,9 +24,13 @@ This action supports multiple GitHub event types:
 - **Manual Trigger** (`workflow_dispatch`) - Uses a supplied file list or a git
   comparison against a base ref and writes a workflow summary.
 
-If change detection is unavailable, the action evaluates all files matching the
-configured `prompts` globs. The action evaluates only the current checkout; it
-does not run separate base and head evaluations.
+The action normally evaluates changed files matching the configured `prompts`
+globs. It evaluates all current matches if a monitored prompt is deleted or
+moved outside those globs, the config or a detected dependency changes, or
+change detection is unavailable. If there are no remaining matches or
+`use-config-prompts` is enabled, the evaluation uses the prompts in `config`.
+Paths passed through `--prompts` must resolve inside the checkout, including
+symlink targets. The action evaluates only the current checkout.
 
 For `pull_request_target`, use extra care with checkout configuration and
 credentials. Do not execute untrusted pull request code with a privileged token.
@@ -186,8 +190,8 @@ jobs:
 When triggered manually:
 
 - If `files` is provided, those paths are treated as the changed-file set.
-- Only changed files that also match `prompts` are passed through
-  `--prompts`.
+- A listed path matching `prompts` that is missing from the checkout is
+  treated as a deletion.
 - If `base` is provided, the action compares that ref with `HEAD`. Git-based
   comparisons preserve each filename, including accented characters, tabs,
   and line breaks. The manual `files` input accepts one path per line.
