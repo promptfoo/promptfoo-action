@@ -1,6 +1,6 @@
 import * as core from '@actions/core';
 import * as fs from 'fs';
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 import type { Mock } from 'vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractFileDependencies } from '../../src/utils/config';
@@ -19,7 +19,7 @@ vi.mock('fs', async () => {
     },
   };
 });
-vi.mock('glob');
+vi.mock('glob/raw');
 
 describe('extractFileDependencies', () => {
   const mockFs = fs as unknown as {
@@ -176,6 +176,31 @@ extensions:
       extractFileDependencies('/test/working/evals/promptfooconfig.yaml'),
     ).toEqual(['evals/hooks/policy.js']);
   });
+
+  it.each([
+    { extensions: ['{{ env.EXTENSION }}'] },
+    { extensions: ['file://{{ env.HOOK }}:afterAll'] },
+    { basePath: '{{ env.SUITE }}', extensions: ['file://hook.js'] },
+  ])('should watch the checkout for templated hook paths', (config) => {
+    mockFs.readFileSync.mockReturnValue(JSON.stringify(config));
+
+    expect(
+      extractFileDependencies('/test/working/evals/promptfooconfig.yaml'),
+    ).toEqual(['./']);
+  });
+
+  it.each(['file://prompt.txt', { 'file://prompt.txt': 'Prompt label' }])(
+    'should track scalar and mapped prompts alongside hooks',
+    (prompts) => {
+      mockFs.readFileSync.mockReturnValue(
+        JSON.stringify({ prompts, extensions: ['file://hook.js:beforeAll'] }),
+      );
+
+      expect(
+        extractFileDependencies('/test/working/promptfooconfig.yaml'),
+      ).toEqual(['prompt.txt', 'hook.js']);
+    },
+  );
 
   it('should support Promptfoo extensions without a hook selector', () => {
     mockFs.readFileSync.mockReturnValue(

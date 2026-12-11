@@ -9,8 +9,8 @@ vi.mock('fs', async (importOriginal) => ({
   statSync: () => ({ isDirectory: () => false }),
 }));
 
-vi.mock('glob', async (importOriginal) => {
-  const glob = await importOriginal<typeof import('glob')>();
+vi.mock('glob/raw', async (importOriginal) => {
+  const glob = await importOriginal<typeof import('glob/raw')>();
   const files = [
     'direct.txt',
     'providers/alpha/entry.js',

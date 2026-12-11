@@ -1,15 +1,17 @@
 import * as core from '@actions/core';
 import * as fs from 'fs';
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 import { CORE_SCHEMA, load as loadYaml, mergeTag } from 'js-yaml';
 import * as path from 'path';
 import { isDirectory } from './fs';
+
+type PromptEntry = string | { file?: string; raw?: string; id?: string };
 
 export interface PromptfooConfig {
   basePath?: unknown;
   extensions?: unknown;
   providers?: Array<string | { id?: string; [key: string]: unknown }>;
-  prompts?: Array<string | { file?: string; [key: string]: unknown }>;
+  prompts?: string | PromptEntry[] | Record<string, string>;
   tests?: Array<{
     vars?: { [key: string]: string | { file?: string } };
     assert?: Array<{ type?: string; value?: string | { file?: string } }>;
@@ -161,7 +163,14 @@ export function extractFileDependencies(configPath: string): string[] {
 
     // Extract prompt files
     if (config.prompts) {
-      for (const prompt of config.prompts) {
+      const prompts =
+        typeof config.prompts === 'string'
+          ? [config.prompts]
+          : Array.isArray(config.prompts)
+            ? config.prompts
+            : Object.keys(config.prompts);
+
+      for (const prompt of prompts) {
         if (typeof prompt === 'string' && prompt.startsWith('file://')) {
           processFileUrl(prompt);
         } else if (typeof prompt === 'object' && prompt.file) {
@@ -233,8 +242,8 @@ export function extractFileDependencies(configPath: string): string[] {
       extractAssertFiles(config.defaultTest.assert);
     }
 
-    // Process tests
-    if (config.tests) {
+    // Inline test cases are an array. File-backed tests can also be a path object.
+    if (Array.isArray(config.tests)) {
       for (const test of config.tests) {
         extractVarFiles(test.vars);
         extractAssertFiles(test.assert);
@@ -243,12 +252,23 @@ export function extractFileDependencies(configPath: string): string[] {
 
     // Promptfoo resolves extension files from basePath, or the config directory.
     if (Array.isArray(config.extensions)) {
-      const extensionBase =
-        typeof config.basePath === 'string'
-          ? path.resolve(configDir, config.basePath)
-          : configDir;
+      const basePath =
+        typeof config.basePath === 'string' ? config.basePath : '.';
+      const extensionBase = path.resolve(configDir, basePath);
       for (const extension of config.extensions) {
-        if (typeof extension !== 'string' || !extension.startsWith('file://')) {
+        if (typeof extension !== 'string') {
+          continue;
+        }
+        // Promptfoo renders env templates before resolving the hook. Its
+        // destination may be anywhere in the checkout.
+        if (
+          extension.includes('{{') ||
+          (extension.startsWith('file://') && basePath.includes('{{'))
+        ) {
+          dependencies.add(`${cwd}${path.sep}`);
+          continue;
+        }
+        if (!extension.startsWith('file://')) {
           continue;
         }
 
@@ -276,7 +296,7 @@ export function extractFileDependencies(configPath: string): string[] {
       const repositoryPath = relativePath.split(path.sep).join('/');
       // Preserve trailing slash for directories
       if (/[\\/]$/.test(dep) && !repositoryPath.endsWith('/')) {
-        return `${repositoryPath}/`;
+        return `${repositoryPath || '.'}/`;
       }
       return repositoryPath;
     });

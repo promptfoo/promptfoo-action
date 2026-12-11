@@ -3,7 +3,7 @@ import * as exec from '@actions/exec';
 import * as github from '@actions/github';
 import * as dotenv from 'dotenv';
 import * as fs from 'fs';
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 import * as path from 'path';
 import type { EvaluateResult, OutputFile } from 'promptfoo';
 import { simpleGit } from 'simple-git';
@@ -492,7 +492,7 @@ export async function run(): Promise<void> {
         // Check if any changed file matches the dependencies
         dependencyChanged = dependencies.some((dep) => {
           // Direct file match
-          if (changedFiles.includes(dep)) {
+          if (dep === './' || changedFiles.includes(dep)) {
             return true;
           }
 

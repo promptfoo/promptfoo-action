@@ -289,7 +289,10 @@ Files are loaded in the order listed. A later file overrides earlier files and e
 When `prompts` is configured, the action also checks file dependencies referenced
 by the Promptfoo config before deciding to skip an evaluation. This includes
 custom providers, prompt files, test variables, assertion files, and local
-extension hook files declared in `extensions`.
+extension hook files declared in `extensions`. The action watches the declared
+hook file itself. It cannot infer which other files the hook imports or reads.
+When the extension path or its `basePath` contains an environment template,
+any change in the checkout can trigger evaluation.
 
 If the workflow uses an `on.<event>.paths` filter, include these dependency
 paths there too; GitHub must start the workflow before the action can inspect

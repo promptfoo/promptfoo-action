@@ -102,7 +102,7 @@ vi.mock('fs', async () => {
     },
   };
 });
-vi.mock('glob', () => ({
+vi.mock('glob/raw', () => ({
   sync: vi.fn(),
 }));
 vi.mock('dotenv');
@@ -133,7 +133,7 @@ const mockFs = fs as unknown as {
 };
 
 // Import glob after mocking to get the mocked version
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 
 const mockGlob = glob as unknown as {
   sync: MockedFunction<typeof glob.sync>;
@@ -964,29 +964,36 @@ describe('GitHub Action Main', () => {
       expect(mockExec.exec).toHaveBeenCalled();
     });
 
-    test('should evaluate when only a configured extension hook changes', async () => {
-      const { extractFileDependencies } = await vi.importActual<typeof config>(
-        '../src/utils/config',
-      );
-      mockConfig.extractFileDependencies.mockImplementationOnce(
-        extractFileDependencies,
-      );
-      mockFs.readFileSync.mockReturnValueOnce(`
+    test.each(['file://hooks/policy.js:beforeAll', '{{ env.HOOK_URI }}'])(
+      'should evaluate when only an extension hook changes (%s)',
+      async (extension) => {
+        const { extractFileDependencies } = await vi.importActual<
+          typeof config
+        >('../src/utils/config');
+        mockConfig.extractFileDependencies.mockImplementationOnce(
+          extractFileDependencies,
+        );
+        mockFs.readFileSync.mockReturnValueOnce(`
 basePath: suite
+prompts:
+  Example input: Prompt label
+tests:
+  path: file://tests.py
 extensions:
-  - file://hooks/policy.js:beforeAll
+  - '${extension}'
 `);
-      mockOctokit.paginate.mockResolvedValue([
-        { filename: 'suite/hooks/policy.js' },
-      ]);
+        mockOctokit.paginate.mockResolvedValue([
+          { filename: 'suite/hooks/policy.js' },
+        ]);
 
-      await run();
+        await run();
 
-      expect(mockCore.info).toHaveBeenCalledWith(
-        'Detected changes in config file dependencies',
-      );
-      expect(mockExec.exec).toHaveBeenCalled();
-    });
+        expect(mockCore.info).toHaveBeenCalledWith(
+          'Detected changes in config file dependencies',
+        );
+        expect(mockExec.exec).toHaveBeenCalled();
+      },
+    );
 
     test('should run when a file inside a dependency directory changes', async () => {
       mockOctokit.paginate.mockResolvedValue([
