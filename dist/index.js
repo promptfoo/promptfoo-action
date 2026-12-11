@@ -39702,6 +39702,7 @@ function extractFileDependencies(configPath) {
         dependencies.add(directoryPath);
       } else {
         dependencies.add(absolutePath);
+        return absolutePath;
       }
     };
     for (const provider of asArray(config2.providers ?? config2.targets ?? [])) {
@@ -39744,45 +39745,52 @@ function extractFileDependencies(configPath) {
         }
       }
     }
-    const extractVarFiles = (vars) => {
-      if (!vars) return;
-      for (const value of Object.values(vars)) {
+    const extractTestValues = (test) => {
+      const values = [
+        ...Object.values(test.vars ?? {}),
+        ...(test.assert ?? []).map((assertion) => assertion.value)
+      ];
+      for (const value of values) {
         if (typeof value === "string" && value.startsWith("file://")) {
           addFileReference(value);
         } else if (typeof value === "object" && value !== null && "file" in value && typeof value.file === "string") {
-          const absolutePath = resolveConfigDependency(
-            value.file,
-            "test variable file dependency"
-          );
-          if (absolutePath) {
-            dependencies.add(absolutePath);
-          }
+          const file = resolveConfigDependency(value.file, "test dependency");
+          if (file) dependencies.add(file);
         }
       }
     };
-    const extractAssertFiles = (asserts) => {
-      if (!asserts) return;
-      for (const assert of asserts) {
-        if (typeof assert.value === "string" && assert.value.startsWith("file://")) {
-          addFileReference(assert.value);
-        } else if (typeof assert.value === "object" && assert.value !== null && "file" in assert.value && typeof assert.value.file === "string") {
-          const absolutePath = resolveConfigDependency(
-            assert.value.file,
-            "assertion file dependency"
-          );
-          if (absolutePath) {
-            dependencies.add(absolutePath);
-          }
+    let remaining = 4 * 1024 * 1024;
+    const watchTestFile = (source) => {
+      const file = addFileReference(source);
+      if (!file || !/\.(ya?ml|jsonl?)$/i.test(file) || !fs6.existsSync(file))
+        return;
+      try {
+        const real = fs6.realpathSync(file);
+        if (!isPathInside(cwd, real)) return;
+        dependencies.add(real);
+        const stat2 = fs6.statSync(real);
+        if (!stat2.isFile() || stat2.size > remaining) return;
+        remaining -= stat2.size;
+        const text = fs6.readFileSync(real, "utf8");
+        const rows = /\.jsonl$/i.test(file) ? text.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line)) : load(text, {
+          schema: CORE_SCHEMA.withTags(mergeTag),
+          maxAliases: 0
+        });
+        for (const row of asArray(rows)) {
+          extractTestValues(row);
         }
+      } catch {
+        debug(
+          "Could not inspect nested test values. Watching the test file itself."
+        );
       }
     };
     if (typeof config2.defaultTest === "string") {
       if (config2.defaultTest.startsWith("file://")) {
-        addFileReference(config2.defaultTest);
+        watchTestFile(config2.defaultTest);
       }
     } else if (config2.defaultTest) {
-      extractVarFiles(config2.defaultTest.vars);
-      extractAssertFiles(config2.defaultTest.assert);
+      extractTestValues(config2.defaultTest);
     }
     for (const test of asArray(config2.tests ?? [])) {
       const source = typeof test === "string" ? test : test?.path;
@@ -39792,11 +39800,10 @@ function extractFileDependencies(configPath) {
             /(\.xlsx?)#[^#/\\]*$/i,
             "$1"
           );
-          addFileReference(filePath);
+          watchTestFile(filePath);
         }
       } else if (typeof test === "object" && test) {
-        extractVarFiles(test.vars);
-        extractAssertFiles(test.assert);
+        extractTestValues(test);
       }
     }
     return Array.from(dependencies).map((dep) => {

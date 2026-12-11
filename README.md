@@ -295,9 +295,17 @@ relative to the config directory or its configured `basePath`.
 The action reads direct references from YAML or JSON. It checks the keys in
 prompt and provider maps, skips display labels, and recognizes common bare
 prompt and test paths such as `prompts/chat.txt` and `cases.csv`. A selector
-such as `file://provider.py:answer` watches the script itself. Use `force-run`
-if you depend on files loaded indirectly or through dynamic configuration.
-Change detection does not execute config code or follow imports.
+such as `file://provider.py:answer` watches the script itself.
+
+For named YAML, JSON and JSONL test files inside the checkout, the action
+also checks each row's variable and assertion values for file references.
+It reads up to 4 MiB of test data and skips inspection of unreadable or
+larger files. Change detection does not execute code, inspect the contents
+of glob matches, or follow imports. Use `force-run` when relying on those
+inputs or dynamic configuration.
+
+A dependency change can trigger an evaluation. Only changed files matching
+`prompts` can override the config prompts when a change list is available.
 
 If the workflow uses an `on.<event>.paths` filter, include these dependency
 paths there too. GitHub must start the workflow before the action can inspect

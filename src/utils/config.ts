@@ -111,7 +111,7 @@ export function extractFileDependencies(configPath: string): string[] {
     };
 
     // Bare paths and file:// references share the same glob and directory rules.
-    const addFileReference = (reference: string): void => {
+    const addFileReference = (reference: string): string | undefined => {
       const filePath = reference.replace(/^file:\/\//, '');
       const absolutePath = resolveConfigDependency(
         filePath,
@@ -158,8 +158,8 @@ export function extractFileDependencies(configPath: string): string[] {
           : absolutePath;
         dependencies.add(directoryPath);
       } else {
-        // It's a regular file path
         dependencies.add(absolutePath);
+        return absolutePath;
       }
     };
 
@@ -212,10 +212,14 @@ export function extractFileDependencies(configPath: string): string[] {
       }
     }
 
-    // Extract test variable files
-    const extractVarFiles = (vars?: { [key: string]: unknown }): void => {
-      if (!vars) return;
-      for (const value of Object.values(vars)) {
+    // Inline variables and assertion values resolve against the suite, even
+    // when their row is declared inside a separate tests file.
+    const extractTestValues = (test: TestConfig): void => {
+      const values = [
+        ...Object.values(test.vars ?? {}),
+        ...(test.assert ?? []).map((assertion) => assertion.value),
+      ];
+      for (const value of values) {
         if (typeof value === 'string' && value.startsWith('file://')) {
           addFileReference(value);
         } else if (
@@ -224,52 +228,52 @@ export function extractFileDependencies(configPath: string): string[] {
           'file' in value &&
           typeof value.file === 'string'
         ) {
-          const absolutePath = resolveConfigDependency(
-            value.file,
-            'test variable file dependency',
-          );
-          if (absolutePath) {
-            dependencies.add(absolutePath);
-          }
+          const file = resolveConfigDependency(value.file, 'test dependency');
+          if (file) dependencies.add(file);
         }
       }
     };
 
-    // Extract assert files
-    const extractAssertFiles = (
-      asserts?: Array<{ type?: string; value?: unknown }>,
-    ): void => {
-      if (!asserts) return;
-      for (const assert of asserts) {
-        if (
-          typeof assert.value === 'string' &&
-          assert.value.startsWith('file://')
-        ) {
-          addFileReference(assert.value);
-        } else if (
-          typeof assert.value === 'object' &&
-          assert.value !== null &&
-          'file' in assert.value &&
-          typeof assert.value.file === 'string'
-        ) {
-          const absolutePath = resolveConfigDependency(
-            assert.value.file,
-            'assertion file dependency',
-          );
-          if (absolutePath) {
-            dependencies.add(absolutePath);
-          }
+    // Inspect one level of named data files. Never run generators or read
+    // through a symlink outside the checkout just to decide whether to skip.
+    let remaining = 4 * 1024 * 1024;
+    const watchTestFile = (source: string): void => {
+      const file = addFileReference(source);
+      if (!file || !/\.(ya?ml|jsonl?)$/i.test(file) || !fs.existsSync(file))
+        return;
+      try {
+        const real = fs.realpathSync(file);
+        if (!isPathInside(cwd, real)) return;
+        dependencies.add(real);
+        const stat = fs.statSync(real);
+        if (!stat.isFile() || stat.size > remaining) return;
+        remaining -= stat.size;
+        const text = fs.readFileSync(real, 'utf8');
+        const rows = /\.jsonl$/i.test(file)
+          ? text
+              .split('\n')
+              .filter((line) => line.trim())
+              .map((line) => JSON.parse(line))
+          : loadYaml(text, {
+              schema: CORE_SCHEMA.withTags(mergeTag),
+              maxAliases: 0,
+            });
+        for (const row of asArray(rows as TestConfig | TestConfig[])) {
+          extractTestValues(row);
         }
+      } catch {
+        core.debug(
+          'Could not inspect nested test values. Watching the test file itself.',
+        );
       }
     };
 
     if (typeof config.defaultTest === 'string') {
       if (config.defaultTest.startsWith('file://')) {
-        addFileReference(config.defaultTest);
+        watchTestFile(config.defaultTest);
       }
     } else if (config.defaultTest) {
-      extractVarFiles(config.defaultTest.vars);
-      extractAssertFiles(config.defaultTest.assert);
+      extractTestValues(config.defaultTest);
     }
 
     for (const test of asArray(config.tests ?? [])) {
@@ -280,11 +284,10 @@ export function extractFileDependencies(configPath: string): string[] {
             /(\.xlsx?)#[^#/\\]*$/i,
             '$1',
           );
-          addFileReference(filePath);
+          watchTestFile(filePath);
         }
       } else if (typeof test === 'object' && test) {
-        extractVarFiles(test.vars);
-        extractAssertFiles(test.assert);
+        extractTestValues(test);
       }
     }
 
