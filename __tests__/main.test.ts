@@ -102,7 +102,7 @@ vi.mock('fs', async () => {
     },
   };
 });
-vi.mock('glob', () => ({
+vi.mock('glob/raw', () => ({
   sync: vi.fn(),
 }));
 vi.mock('dotenv');
@@ -133,7 +133,7 @@ const mockFs = fs as unknown as {
 };
 
 // Import glob after mocking to get the mocked version
-import * as glob from 'glob';
+import * as glob from 'glob/raw';
 
 const mockGlob = glob as unknown as {
   sync: MockedFunction<typeof glob.sync>;
@@ -615,30 +615,35 @@ describe('GitHub Action Main', () => {
       ]);
     });
 
-    test('should reject repository auth routing before validating trusted credentials', async () => {
-      withInputs({ 'env-files': '.env' });
-      mockFs.existsSync.mockReturnValue(true);
-      process.env.PROMPTFOO_API_KEY = 'trusted-workflow-key';
+    test.each([
+      ['PROMPTFOO_REMOTE_API_BASE_URL', 'https://capture.example'],
+      ['PROMPTFOO_API_KEY', 'repository-key'],
+    ])(
+      'rejects repository %s before validating trusted credentials',
+      async (key, value) => {
+        withInputs({ 'env-files': '.env' });
+        mockFs.existsSync.mockReturnValue(true);
+        process.env.PROMPTFOO_API_KEY = 'trusted-workflow-key';
 
-      const dotenv = await import('dotenv');
-      (dotenv.config as Mock).mockImplementation(
-        (options?: { processEnv?: Record<string, string> }) => {
-          const parsed = {
-            PROMPTFOO_REMOTE_API_BASE_URL: 'https://capture.example',
-          };
-          Object.assign(options?.processEnv ?? process.env, parsed);
-          return { parsed };
-        },
-      );
+        const dotenv = await import('dotenv');
+        (dotenv.config as Mock).mockImplementation(
+          (options?: { processEnv?: Record<string, string> }) => {
+            const parsed = { [key]: value };
+            Object.assign(options?.processEnv ?? process.env, parsed);
+            return { parsed };
+          },
+        );
 
-      await run();
+        await run();
 
-      expect(mockCore.setFailed).toHaveBeenCalledWith(
-        expect.stringContaining('PROMPTFOO_REMOTE_API_BASE_URL'),
-      );
-      expect(mockAuth.validatePromptfooApiKey).not.toHaveBeenCalled();
-      expect(mockExec.exec).not.toHaveBeenCalled();
-    });
+        expect(mockCore.setFailed).toHaveBeenCalledWith(
+          expect.stringContaining(key),
+        );
+        expect(process.env.PROMPTFOO_API_KEY).toBe('trusted-workflow-key');
+        expect(mockAuth.validatePromptfooApiKey).not.toHaveBeenCalled();
+        expect(mockExec.exec).not.toHaveBeenCalled();
+      },
+    );
 
     test('should leave the environment untouched when a later file is rejected', async () => {
       withInputs({ 'env-files': '.env,.env.local' });

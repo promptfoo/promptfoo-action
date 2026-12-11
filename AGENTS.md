@@ -16,7 +16,8 @@ The repository also includes a local copy of Promptfoo source under `/promptfoo/
 
 - `npm run build` - Compile TypeScript to JavaScript
 - `npm run build:watch` - Compile in watch mode
-- `npm run package` - Bundle the action with `@vercel/ncc`
+- `npm run package` - Bundle the action with esbuild. The `glob/raw` import
+  lets esbuild include the locked version of `minimatch` in `dist/index.js`.
 - `npm run all` - Run build, lint, package, and tests
 
 ### Code quality
