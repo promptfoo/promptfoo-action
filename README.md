@@ -284,14 +284,23 @@ jobs:
 
 Files are loaded in the order listed. A later file overrides earlier files and existing workflow environment variables. Explicit provider inputs still take precedence when the action runs Promptfoo. The action masks supported provider credentials loaded from these files in workflow logs. Quoted values can span multiple lines, including when the runner sets `DOTENV_FAST=true`.
 
-## Custom Provider Detection
+## Configuration File Dependencies
 
 When `prompts` is configured, the action also checks file dependencies referenced
 by the Promptfoo config before deciding to skip an evaluation. This includes
-custom providers, prompt files, test variables, and assertion files.
+custom providers (including `targets`), prompt files, test sources, `defaultTest`
+files, inline test variables and assertions, and local `extensions`. Paths are
+relative to the config directory or its configured `basePath`.
+
+The action reads direct references from YAML or JSON. It checks the keys in
+prompt and provider maps, skips display labels, and recognizes common bare
+prompt and test paths such as `prompts/chat.txt` and `cases.csv`. A selector
+such as `file://provider.py:answer` watches the script itself. Use `force-run`
+if you depend on files loaded indirectly or through dynamic configuration.
+Change detection does not execute config code or follow imports.
 
 If the workflow uses an `on.<event>.paths` filter, include these dependency
-paths there too; GitHub must start the workflow before the action can inspect
+paths there too. GitHub must start the workflow before the action can inspect
 changed files.
 
 ### Supported Patterns
@@ -314,15 +323,8 @@ changed files.
 ### How It Works
 
 - Direct file dependencies are compared with GitHub's changed-file list.
-- Prompt paths can be declared as strings, array entries or keys in a
-  legacy prompt map. The action checks directly declared paths. It does
-  not inspect prompt contents for further imports.
-- For wildcard dependencies, the action watches the directory prefix before
-  the first wildcard. This includes deleted matches. A filename glob at
-  the workspace root such as `*.txt` is matched against the changed paths.
-- If the action cannot inspect the config, it runs the evaluation.
-  This also applies to `exec:` prompts with arguments because the
-  arguments can reference files.
+- For wildcard dependencies, the action expands existing matches and also
+  watches the non-wildcard directory prefix conservatively.
 - A directory dependency watches all changed files below that directory.
 - Dependency detection matters when `prompts` is set and the action is deciding
   whether it can safely skip an evaluation. Without `prompts`, the config is

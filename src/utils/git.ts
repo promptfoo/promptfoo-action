@@ -5,13 +5,6 @@ export async function changedPathsBetween(
   base: string,
   head: string,
 ): Promise<string[]> {
-  const paths = await git.diff([
-    '--name-only',
-    '--no-renames',
-    '-z',
-    base,
-    head,
-    '--',
-  ]);
+  const paths = await git.diff(['--name-only', '-z', base, head, '--']);
   return paths.split('\0').filter(Boolean);
 }

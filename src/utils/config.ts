@@ -3,21 +3,44 @@ import * as fs from 'fs';
 import * as glob from 'glob/raw';
 import { CORE_SCHEMA, load as loadYaml, mergeTag } from 'js-yaml';
 import * as path from 'path';
+import { isDirectory } from './fs';
 
-type PromptEntry = string | { file?: string; raw?: string; id?: string };
+type Provider = string | { id?: string; [key: string]: unknown };
+type Prompt = string | { file?: string; raw?: string; id?: string };
+interface TestConfig {
+  path?: string;
+  vars?: Record<string, unknown>;
+  assert?: Array<{ type?: string; value?: unknown }>;
+}
 
 export interface PromptfooConfig {
-  providers?: Array<string | { id?: string; [key: string]: unknown }>;
-  prompts?: string | PromptEntry[] | Record<string, string>;
-  tests?: Array<{
-    vars?: { [key: string]: string | { file?: string } };
-    assert?: Array<{ type?: string; value?: string | { file?: string } }>;
-    [key: string]: unknown;
-  }>;
-  defaultTest?: {
-    vars?: { [key: string]: string | { file?: string } };
-    assert?: Array<{ type?: string; value?: string | { file?: string } }>;
-  };
+  basePath?: string;
+  providers?: string | Provider[];
+  targets?: string | Provider[];
+  prompts?: string | Prompt[] | Record<string, string>;
+  tests?: string | TestConfig | Array<string | TestConfig>;
+  defaultTest?: string | TestConfig;
+  extensions?: string[];
+}
+
+function asArray<T>(value: T | T[]): T[] {
+  return Array.isArray(value) ? value : [value];
+}
+
+function stripScriptSelector(reference: string): string {
+  return reference.replace(/(\.(?:py|rb|go|[cm]?[jt]s)):[^/\\:]*$/, '$1');
+}
+
+function isPromptPath(reference: string): boolean {
+  return (
+    reference.startsWith('file://') ||
+    (!reference.includes('://') &&
+      !reference.startsWith('exec:') &&
+      !reference.includes('\n') &&
+      /\.(?:[cm]?[jt]s|bash|bat|cmd|csv|exe|go|j2|jsonl?|md|njk|pl|ps1|py|rb|sh|txt|ya?ml|\{[\w,]+\})$/i.test(
+        reference,
+      ))
+  );
 }
 
 function isPathInside(baseDir: string, targetPath: string): boolean {
@@ -30,42 +53,15 @@ function isPathInside(baseDir: string, targetPath: string): boolean {
   );
 }
 
-function getPromptFilePath(prompt: string): string | undefined {
-  const filePath = prompt.replace(
-    /(\.(?:py|rb|go|[cm]?[jt]s)):[^/\\:]+$/i,
-    '$1',
-  );
-  if (filePath.startsWith('file://')) {
-    return filePath.slice('file://'.length);
-  }
-  if (
-    !filePath.includes('\n') &&
-    !filePath.includes('://') &&
-    /\.(?:[cm]?[jt]s|bash|bat|cmd|csv|exe|j2|jsonl?|md|njk|pl|ps1|py|rb|sh|txt|ya?ml|\{[\w,]+\})$/i.test(
-      filePath,
-    )
-  ) {
-    return filePath;
-  }
-}
-
 /**
  * Extracts file dependencies from a promptfoo configuration file.
  * This includes custom provider files, prompt files, test data files, etc.
- * Returns undefined if the config cannot be inspected without running Promptfoo.
  */
-export function extractFileDependencies(
-  configPath: string,
-  changedFiles?: string[],
-): string[] | undefined {
+export function extractFileDependencies(configPath: string): string[] {
   const dependencies = new Set<string>();
   const configDir = path.dirname(configPath);
   const cwd = process.cwd();
   const dependencyRoot = isPathInside(cwd, configDir) ? cwd : configDir;
-
-  if (/\.[cm]?[jt]s$/i.test(configPath)) {
-    return undefined;
-  }
 
   try {
     const configContent = fs.readFileSync(configPath, 'utf8');
@@ -83,6 +79,7 @@ export function extractFileDependencies(
       return [];
     }
 
+    const baseDir = path.resolve(configDir, config.basePath ?? '.');
     const resolveConfigDependency = (
       filePath: string,
       source: string,
@@ -95,7 +92,7 @@ export function extractFileDependencies(
           throw new Error(`${source} contains an invalid null byte`);
         }
 
-        const absolutePath = path.resolve(configDir, filePath);
+        const absolutePath = path.resolve(baseDir, filePath);
         if (!isPathInside(dependencyRoot, absolutePath)) {
           throw new Error(
             `${source} must stay within the repository workspace`,
@@ -113,18 +110,9 @@ export function extractFileDependencies(
       }
     };
 
-    const globOptions = {
-      magicalBraces: true,
-      windowsPathsNoEscape: path.sep === '\\',
-    };
-
-    const processFilePath = (filePath: string): void => {
-      if (
-        globOptions.windowsPathsNoEscape &&
-        /^\/[A-Za-z]:[\\/]/.test(filePath)
-      ) {
-        filePath = filePath.slice(1);
-      }
+    // Bare paths and file:// references share the same glob and directory rules.
+    const addFileReference = (reference: string): void => {
+      const filePath = reference.replace(/^file:\/\//, '');
       const absolutePath = resolveConfigDependency(
         filePath,
         'config file dependency',
@@ -133,98 +121,93 @@ export function extractFileDependencies(
         return;
       }
 
-      if (glob.hasMagic(filePath, globOptions)) {
-        // The directory prefix covers all matches, including deleted files.
-        const relativePattern = path.relative(dependencyRoot, absolutePath);
-        // For a root filename glob, match the diff directly so unrelated
-        // changes cannot invalidate the entire workspace.
-        if (
-          changedFiles &&
-          dependencyRoot === cwd &&
-          !relativePattern.includes(path.sep) &&
-          !changedFiles.some((file) => path.matchesGlob(file, relativePattern))
-        ) {
-          return;
+      // Check if the path contains glob patterns
+      if (glob.hasMagic(filePath, { magicalBraces: true })) {
+        // It's a glob pattern, expand it
+        const matches = glob.sync(absolutePath, { nodir: true });
+        for (const match of matches) {
+          const absoluteMatch = path.resolve(match);
+          if (isPathInside(dependencyRoot, absoluteMatch)) {
+            dependencies.add(absoluteMatch);
+          } else {
+            core.warning(
+              `Ignoring unsafe config dependency match "${match}": config file dependency glob match must stay within the repository workspace`,
+            );
+          }
         }
-        let basePath = dependencyRoot;
-        for (const part of relativePattern.split(path.sep)) {
-          if (glob.hasMagic(part, globOptions)) {
+
+        // Also add the base directory for watching
+        // Extract the non-glob part of the path
+        const pathParts = filePath.split('/');
+        const prefix: string[] = [];
+        for (const part of pathParts) {
+          if (glob.hasMagic(part, { magicalBraces: true })) {
             break;
           }
-          basePath = path.join(basePath, glob.unescape(part, globOptions));
+          prefix.push(part);
         }
-        if (isPathInside(dependencyRoot, basePath)) {
-          dependencies.add(`${basePath}${path.sep}`);
+        const basePath = prefix.join('/');
+        if (basePath) {
+          const directory = resolveConfigDependency(basePath, 'glob directory');
+          if (directory) dependencies.add(directory);
         }
+      } else if (isDirectory(absolutePath)) {
+        // It's a directory, preserve trailing slash if it was there
+        const directoryPath = reference.endsWith('/')
+          ? `${absolutePath.replace(/[\\/]+$/, '')}${path.sep}`
+          : absolutePath;
+        dependencies.add(directoryPath);
       } else {
-        // Preserve an explicit directory marker even after the directory is removed.
-        dependencies.add(
-          filePath.endsWith('/') ? `${absolutePath}${path.sep}` : absolutePath,
-        );
+        // It's a regular file path
+        dependencies.add(absolutePath);
       }
     };
 
-    const processFileUrl = (fileUrl: string): void => {
-      processFilePath(fileUrl.slice('file://'.length));
-    };
-
-    // Extract provider files
-    if (config.providers) {
-      for (const provider of config.providers) {
-        if (typeof provider === 'string' && provider.startsWith('file://')) {
-          processFileUrl(provider);
-        } else if (
-          typeof provider === 'object' &&
-          provider.id?.startsWith('file://')
-        ) {
-          processFileUrl(provider.id);
-        }
+    for (const provider of asArray(config.providers ?? config.targets ?? [])) {
+      // A single-key provider map loads the key, even if its options specify an id.
+      let reference = typeof provider === 'string' ? provider : provider?.id;
+      if (!reference && provider) {
+        const keys = Object.keys(provider);
+        if (keys.length === 1) reference = keys[0];
+      }
+      if (typeof reference === 'string' && reference.startsWith('file://')) {
+        addFileReference(reference.replace(/(\.py):[^/\\:]*$/, '$1'));
       }
     }
 
-    // Extract prompt files
-    if (config.prompts) {
-      const prompts =
-        typeof config.prompts === 'string'
-          ? [config.prompts]
-          : Array.isArray(config.prompts)
-            ? config.prompts
-            : Object.keys(config.prompts);
+    // Legacy prompt maps use paths as keys and display labels as values.
+    const prompts =
+      typeof config.prompts === 'string' || Array.isArray(config.prompts)
+        ? asArray(config.prompts)
+        : Object.keys(config.prompts ?? {});
+    for (const prompt of prompts) {
+      if (typeof prompt === 'object' && typeof prompt?.file === 'string') {
+        const absolutePath = resolveConfigDependency(
+          prompt.file,
+          'prompt file dependency',
+        );
+        if (absolutePath) dependencies.add(absolutePath);
+        continue;
+      }
+      const reference =
+        typeof prompt === 'string' ? prompt : (prompt?.raw ?? prompt?.id);
+      if (typeof reference === 'string') {
+        const filePath = stripScriptSelector(reference);
+        if (isPromptPath(filePath)) addFileReference(filePath);
+      }
+    }
 
-      for (const prompt of prompts) {
-        if (typeof prompt !== 'string' && typeof prompt?.file === 'string') {
-          const absolutePath = resolveConfigDependency(
-            prompt.file,
-            'prompt file dependency',
+    if (Array.isArray(config.extensions)) {
+      for (const extension of config.extensions) {
+        if (typeof extension === 'string' && extension.startsWith('file://')) {
+          const filePath = stripScriptSelector(
+            extension.slice('file://'.length),
           );
-          if (absolutePath) {
-            dependencies.add(absolutePath);
-          }
-          continue;
-        }
-        const reference =
-          typeof prompt === 'string' ? prompt : (prompt?.raw ?? prompt?.id);
-        if (typeof reference === 'string') {
-          if (reference.startsWith('exec:')) {
-            const command = reference.slice('exec:'.length).trim();
-            const executable = command.match(/^(['"])(.*?)\1|^(\S+)/);
-            if (!executable) {
-              continue;
-            }
-            // Arguments can refer to files relative to the executable's runtime
-            // directory. Let Promptfoo evaluate instead of guessing their paths.
-            if (executable[0] !== command) {
-              return undefined;
-            }
-            processFilePath(
-              (executable[2] ?? executable[3]).replace(/^file:\/\//, ''),
-            );
-            continue;
-          }
-          const filePath = getPromptFilePath(reference);
-          if (filePath !== undefined) {
-            processFilePath(filePath);
-          }
+          const absolutePath = resolveConfigDependency(
+            filePath,
+            'extension file dependency',
+          );
+          if (absolutePath) dependencies.add(absolutePath);
         }
       }
     }
@@ -234,7 +217,7 @@ export function extractFileDependencies(
       if (!vars) return;
       for (const value of Object.values(vars)) {
         if (typeof value === 'string' && value.startsWith('file://')) {
-          processFileUrl(value);
+          addFileReference(value);
         } else if (
           typeof value === 'object' &&
           value !== null &&
@@ -262,7 +245,7 @@ export function extractFileDependencies(
           typeof assert.value === 'string' &&
           assert.value.startsWith('file://')
         ) {
-          processFileUrl(assert.value);
+          addFileReference(assert.value);
         } else if (
           typeof assert.value === 'object' &&
           assert.value !== null &&
@@ -280,15 +263,26 @@ export function extractFileDependencies(
       }
     };
 
-    // Process defaultTest
-    if (config.defaultTest) {
+    if (typeof config.defaultTest === 'string') {
+      if (config.defaultTest.startsWith('file://')) {
+        addFileReference(config.defaultTest);
+      }
+    } else if (config.defaultTest) {
       extractVarFiles(config.defaultTest.vars);
       extractAssertFiles(config.defaultTest.assert);
     }
 
-    // Process tests
-    if (config.tests) {
-      for (const test of config.tests) {
+    for (const test of asArray(config.tests ?? [])) {
+      const source = typeof test === 'string' ? test : test?.path;
+      if (typeof source === 'string') {
+        if (source.startsWith('file://') || !source.includes('://')) {
+          const filePath = stripScriptSelector(source).replace(
+            /(\.xlsx?)#[^#/\\]*$/i,
+            '$1',
+          );
+          addFileReference(filePath);
+        }
+      } else if (typeof test === 'object' && test) {
         extractVarFiles(test.vars);
         extractAssertFiles(test.assert);
       }
@@ -299,15 +293,15 @@ export function extractFileDependencies(
       const relativePath = path.relative(cwd, dep);
       const repositoryPath = relativePath.split(path.sep).join('/');
       // Preserve trailing slash for directories
-      if (dep.endsWith(path.sep)) {
-        return `${repositoryPath || '.'}/`;
+      if (/[\\/]$/.test(dep) && !repositoryPath.endsWith('/')) {
+        return `${repositoryPath}/`;
       }
       return repositoryPath;
     });
-  } catch {
+  } catch (error) {
     core.warning(
-      'Could not determine file dependencies from the Promptfoo config.',
+      `Failed to extract dependencies from config: ${error instanceof Error ? error.message : String(error)}`,
     );
-    return undefined;
+    return [];
   }
 }
