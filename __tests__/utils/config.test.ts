@@ -11,6 +11,7 @@ vi.mock('fs', async () => {
     ...realFs,
     readFileSync: vi.fn(),
     existsSync: vi.fn(),
+    realpathSync: vi.fn(),
     statSync: vi.fn(),
     promises: {
       access: vi.fn(),
@@ -25,6 +26,7 @@ describe('extractFileDependencies', () => {
   const mockFs = fs as unknown as {
     readFileSync: Mock;
     existsSync: Mock;
+    realpathSync: Mock;
     statSync: Mock;
   };
   const mockGlob = glob as unknown as {
@@ -148,6 +150,52 @@ tests:
       'generate.py',
       'context.txt',
     ]);
+  });
+
+  it('watches suite-relative files used by named test rows and default tests', () => {
+    mockFs.existsSync.mockReturnValue(true);
+    mockFs.realpathSync.mockImplementation((file: string) => file);
+    mockFs.statSync.mockReturnValue({
+      isDirectory: () => false,
+      isFile: () => true,
+      size: 100,
+    });
+    mockFs.readFileSync
+      .mockReturnValueOnce(
+        'defaultTest: file://default.json\ntests: [tests/rows.yaml, tests/items.jsonl]',
+      )
+      .mockReturnValueOnce('{"assert":[{"value":"file://validator.js"}]}')
+      .mockReturnValueOnce('- vars: {input: file://value.txt}')
+      .mockReturnValueOnce('{"vars":{"item":"file://item.txt"}}\n');
+    expect(extractFileDependencies('/test/working/config.yaml')).toEqual([
+      'default.json',
+      'validator.js',
+      'tests/rows.yaml',
+      'value.txt',
+      'tests/items.jsonl',
+      'item.txt',
+    ]);
+  });
+
+  it('keeps watching test files when nested data is malformed, outside the checkout or too large', () => {
+    mockFs.existsSync.mockReturnValue(true);
+    mockFs.realpathSync.mockImplementation((file: string) =>
+      file.endsWith('link.yaml') ? '/outside.yaml' : file,
+    );
+    mockFs.statSync.mockImplementation((file: string) => ({
+      isDirectory: () => false,
+      isFile: () => true,
+      size: file.endsWith('large.yaml') ? 4 * 1024 * 1024 : 1,
+    }));
+    mockFs.readFileSync
+      .mockReturnValueOnce('tests: [bad.yaml, link.yaml, large.yaml]')
+      .mockReturnValueOnce('[');
+    expect(extractFileDependencies('/test/working/config.yaml')).toEqual([
+      'bad.yaml',
+      'link.yaml',
+      'large.yaml',
+    ]);
+    expect(mockFs.readFileSync).toHaveBeenCalledTimes(2);
   });
 
   it('should extract test variable files', () => {
