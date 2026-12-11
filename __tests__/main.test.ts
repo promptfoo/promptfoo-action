@@ -369,6 +369,85 @@ describe('GitHub Action Main', () => {
       );
     });
 
+    test.each([
+      { filename: 'app/prompts/old.txt', status: 'removed' },
+      {
+        filename: 'archive/old.txt',
+        previous_filename: 'app/prompts/old.txt',
+        status: 'renamed',
+      },
+    ])('uses config prompts when a monitored path is $status', async (file) => {
+      mockCore.getInput.mockImplementation((name) =>
+        name === 'working-directory' ? 'app' : DEFAULT_INPUTS[name] || '',
+      );
+      mockCore.getBooleanInput.mockImplementation(
+        (name) => name === 'use-config-prompts',
+      );
+      mockFs.existsSync.mockImplementation(
+        (name) => name === path.resolve('archive/old.txt'),
+      );
+      mockOctokit.paginate.mockResolvedValue([file]);
+
+      await run();
+
+      expect(mockExec.exec).toHaveBeenCalledTimes(1);
+      expect(mockExec.exec.mock.calls[0][1]).not.toContain('--prompts');
+      expect(
+        mockOctokit.rest.issues.createComment.mock.calls[0][0].body,
+      ).toContain('Evaluated prompts from the Promptfoo config.');
+    });
+
+    test('skips a deleted override when no other monitored file changed', async () => {
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'prompts/old.txt', status: 'removed' },
+      ]);
+
+      await run();
+
+      expect(mockExec.exec).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['./#prompts/*.txt', '#prompts/old.txt', true],
+      [path.join(process.cwd(), '!prompts', '*.txt'), '!prompts/old.txt', true],
+      ['!prompts/*.txt', 'unrelated.txt', false],
+    ] as const)(
+      'matches missing paths against %s',
+      async (pattern, file, runExpected) => {
+        mockCore.getInput.mockImplementation((name) =>
+          name === 'prompts' ? pattern : DEFAULT_INPUTS[name] || '',
+        );
+        mockCore.getBooleanInput.mockImplementation(
+          (name) => name === 'use-config-prompts',
+        );
+        mockOctokit.paginate.mockResolvedValue([{ filename: file }]);
+        mockGlob.sync.mockReturnValue([]);
+
+        await run();
+
+        expect(mockExec.exec).toHaveBeenCalledTimes(runExpected ? 1 : 0);
+      },
+    );
+
+    test('preserves changed prompt overrides for mixed edits', async () => {
+      mockCore.getInput.mockImplementation((name) =>
+        name === 'prompts' ? '*.txt' : DEFAULT_INPUTS[name] || '',
+      );
+      mockOctokit.paginate.mockResolvedValue([
+        { filename: 'promptfooconfig.yaml' },
+        { filename: 'removed.txt' },
+        { filename: '-changed.txt' },
+      ]);
+      mockGlob.sync.mockReturnValue(['-changed.txt', 'unchanged.txt']);
+
+      await run();
+
+      const args = mockExec.exec.mock.calls[0][1];
+      expect(args).toContain('./-changed.txt');
+      expect(args).not.toContain('unchanged.txt');
+      expect(args).not.toContain('removed.txt');
+    });
+
     test('should process all matching prompts when PR file list hits GitHub cap', async () => {
       mockOctokit.paginate.mockResolvedValue(
         Array.from({ length: 3000 }, (_, index) => ({
@@ -661,6 +740,7 @@ describe('GitHub Action Main', () => {
       if (diffCalls.length > 0) {
         expect(diffCalls[0][0]).toEqual([
           '--name-only',
+          '--no-renames',
           '-z',
           'a'.repeat(40),
           'b'.repeat(40),
@@ -733,6 +813,7 @@ describe('GitHub Action Main', () => {
 
       expect(mockGitInterface.diff).toHaveBeenCalledWith([
         '--name-only',
+        '--no-renames',
         '-z',
         'a'.repeat(40),
         'b'.repeat(40),
@@ -926,6 +1007,7 @@ describe('GitHub Action Main', () => {
       if (diffCalls.length > 0) {
         expect(diffCalls[0][0]).toEqual([
           '--name-only',
+          '--no-renames',
           '-z',
           'feature-branch',
           'HEAD',
@@ -1597,6 +1679,7 @@ describe('GitHub Action Main', () => {
 
       expect(mockGitInterface.diff).toHaveBeenCalledWith([
         '--name-only',
+        '--no-renames',
         '-z',
         'feature/JIRA-123_update-deps',
         'HEAD',

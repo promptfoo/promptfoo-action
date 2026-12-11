@@ -39774,7 +39774,14 @@ function extractFileDependencies(configPath) {
 
 // src/utils/git.ts
 async function changedPathsBetween(git2, base, head) {
-  const paths = await git2.diff(["--name-only", "-z", base, head, "--"]);
+  const paths = await git2.diff([
+    "--name-only",
+    "--no-renames",
+    "-z",
+    base,
+    head,
+    "--"
+  ]);
   return paths.split("\0").filter(Boolean);
 }
 
@@ -40093,6 +40100,16 @@ var GITHUB_PULL_REQUEST_FILES_LIMIT = 3e3;
 function toRepositoryPath(filePath) {
   return filePath.split(path7.sep).join("/");
 }
+function matchesMissingPrompt(absolute, workingDirectory, patterns) {
+  if (fs7.existsSync(absolute)) return false;
+  const relative4 = path7.relative(workingDirectory, absolute);
+  return patterns.some(
+    (pattern) => path7.matchesGlob(
+      path7.isAbsolute(pattern) ? absolute : relative4,
+      pattern.replace(/^(?:\.\/)+/, "")
+    )
+  );
+}
 function validateGitRevision(ref) {
   const safeBranchOrTag = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$/.test(ref) && !ref.includes("..") && !ref.includes("//") && !ref.includes("@{") && !ref.endsWith("/") && !ref.endsWith(".") && !ref.endsWith(".lock");
   const safeHeadRevision = /^HEAD(?:~[1-9][0-9]*|\^[1-9]?)?$/.test(ref);
@@ -40366,7 +40383,9 @@ async function run() {
           `GitHub only returns the first ${GITHUB_PULL_REQUEST_FILES_LIMIT} files changed in a pull request. Processing all matching prompt files to avoid missing changes.`
         );
       } else {
-        changedFiles = pullRequestFiles.map((file) => file.filename);
+        changedFiles = pullRequestFiles.flatMap(
+          (file) => file.previous_filename ? [file.filename, file.previous_filename] : [file.filename]
+        );
       }
     } else if (event === "workflow_dispatch") {
       info("Running in workflow_dispatch mode");
@@ -40465,8 +40484,20 @@ async function run() {
       }
     }
     if (!forceRun && promptFiles.length < 1 && !configChanged && !dependencyChanged && changedFiles.length > 0 && promptFilesGlobs.length > 0) {
-      info("No LLM prompt, config files, or dependencies were modified.");
-      return;
+      const missingPrompt = useConfigPrompts && changedFiles.some(
+        (file) => matchesMissingPrompt(
+          path7.resolve(workspaceRoot, file),
+          workingDirectory,
+          promptFilesGlobs
+        )
+      );
+      if (!missingPrompt) {
+        info(
+          "No LLM prompt, config files, or dependencies were modified."
+        );
+        return;
+      }
+      info("Monitored prompt missing. Evaluating prompts from config.");
     }
     if (forceRun) {
       info("Force run enabled - running evaluation regardless of changes");
@@ -40498,7 +40529,10 @@ async function run() {
     );
     let promptfooArgs = ["eval", "-c", configPath, "-o", outputFile];
     if (!useConfigPrompts && promptFiles.length > 0) {
-      promptfooArgs = promptfooArgs.concat(["--prompts", ...promptFiles]);
+      promptfooArgs = promptfooArgs.concat(
+        "--prompts",
+        promptFiles.map((file) => file.startsWith("-") ? `./${file}` : file)
+      );
     }
     if (noShare) {
       promptfooArgs.push("--no-share");
@@ -40656,8 +40690,8 @@ async function run() {
     );
     const { successes, failures, errors = 0 } = output.results.stats;
     if (isPullRequest && pullRequestNumber && !disableComment) {
-      const modifiedFiles = promptFiles.join(", ");
-      let body = `\u26A0\uFE0F LLM prompt was modified in these files: ${modifiedFiles}
+      const summary2 = promptFiles.length ? `\u26A0\uFE0F LLM prompt was modified in these files: ${promptFiles.join(", ")}` : "Evaluated prompts from the Promptfoo config.";
+      let body = `${summary2}
 
 | Success | Failure | Error |
 |---------|---------|-------|

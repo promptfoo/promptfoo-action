@@ -28,6 +28,16 @@ If change detection is unavailable, the action evaluates all files matching the
 configured `prompts` globs. The action evaluates only the current checkout; it
 does not run separate base and head evaluations.
 
+Renames count as changes to both names. With `use-config-prompts` enabled,
+a changed path that matches `prompts` but is missing from the checkout still
+triggers evaluation of the prompts in `config`. In the default override mode,
+deleting a prompt alone does not trigger evaluation unless the config or a
+dependency also changed. Only existing changed prompts become overrides.
+
+Missing paths are matched by name using Node.js
+`path.matchesGlob`, so symlink aliases and backslash escapes may match
+differently from filesystem glob expansion.
+
 For `pull_request_target`, use extra care with checkout configuration and
 credentials. Do not execute untrusted pull request code with a privileged token.
 

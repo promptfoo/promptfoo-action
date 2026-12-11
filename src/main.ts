@@ -39,6 +39,21 @@ function toRepositoryPath(filePath: string): string {
   return filePath.split(path.sep).join('/');
 }
 
+function matchesMissingPrompt(
+  absolute: string,
+  workingDirectory: string,
+  patterns: string[],
+): boolean {
+  if (fs.existsSync(absolute)) return false;
+  const relative = path.relative(workingDirectory, absolute);
+  return patterns.some((pattern) =>
+    path.matchesGlob(
+      path.isAbsolute(pattern) ? absolute : relative,
+      pattern.replace(/^(?:\.\/)+/, ''),
+    ),
+  );
+}
+
 /**
  * Conservatively validates user-controlled git revisions before passing them to
  * git. This action accepts only the revision forms it documents for manual
@@ -373,7 +388,11 @@ export async function run(): Promise<void> {
           `GitHub only returns the first ${GITHUB_PULL_REQUEST_FILES_LIMIT} files changed in a pull request. Processing all matching prompt files to avoid missing changes.`,
         );
       } else {
-        changedFiles = pullRequestFiles.map((file) => file.filename);
+        changedFiles = pullRequestFiles.flatMap((file) =>
+          file.previous_filename
+            ? [file.filename, file.previous_filename]
+            : [file.filename],
+        );
       }
     } else if (event === 'workflow_dispatch') {
       core.info('Running in workflow_dispatch mode');
@@ -521,10 +540,24 @@ export async function run(): Promise<void> {
       changedFiles.length > 0 &&
       promptFilesGlobs.length > 0
     ) {
-      // We have changed files info but no prompt files were modified
-      // Only skip if prompts were actually specified
-      core.info('No LLM prompt, config files, or dependencies were modified.');
-      return;
+      // A deleted file can still trigger a config eval when the globs
+      // are only used for monitoring. It cannot be a prompt override.
+      const missingPrompt =
+        useConfigPrompts &&
+        changedFiles.some((file) =>
+          matchesMissingPrompt(
+            path.resolve(workspaceRoot, file),
+            workingDirectory,
+            promptFilesGlobs,
+          ),
+        );
+      if (!missingPrompt) {
+        core.info(
+          'No LLM prompt, config files, or dependencies were modified.',
+        );
+        return;
+      }
+      core.info('Monitored prompt missing. Evaluating prompts from config.');
     }
 
     if (forceRun) {
@@ -573,7 +606,10 @@ export async function run(): Promise<void> {
     );
     let promptfooArgs = ['eval', '-c', configPath, '-o', outputFile];
     if (!useConfigPrompts && promptFiles.length > 0) {
-      promptfooArgs = promptfooArgs.concat(['--prompts', ...promptFiles]);
+      promptfooArgs = promptfooArgs.concat(
+        '--prompts',
+        promptFiles.map((file) => (file.startsWith('-') ? `./${file}` : file)),
+      );
     }
     // Check if sharing is enabled and validate authentication upfront
     if (noShare) {
@@ -791,8 +827,10 @@ export async function run(): Promise<void> {
 
     // Comment on PR or output results
     if (isPullRequest && pullRequestNumber && !disableComment) {
-      const modifiedFiles = promptFiles.join(', ');
-      let body = `⚠️ LLM prompt was modified in these files: ${modifiedFiles}
+      const summary = promptFiles.length
+        ? `⚠️ LLM prompt was modified in these files: ${promptFiles.join(', ')}`
+        : 'Evaluated prompts from the Promptfoo config.';
+      let body = `${summary}
 
 | Success | Failure | Error |
 |---------|---------|-------|
