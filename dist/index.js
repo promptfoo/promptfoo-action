@@ -37867,6 +37867,9 @@ var DUMP_SCHEMA = YAML11_SCHEMA.withTags({
     const result = floatYaml11Tag.resolve(source, isExplicit, tagName);
     return result === NOT_RESOLVED ? floatCoreTag.resolve(source, isExplicit, tagName) : result;
   }
+}, {
+  ...timestampTag,
+  resolve: (source) => YAML_DATE_REGEXP.test(source) || YAML_TIMESTAMP_REGEXP.test(source) ? /* @__PURE__ */ new Date(NaN) : NOT_RESOLVED
 });
 var realMapTag = defineMappingTag("tag:yaml.org,2002:map", {
   create: () => /* @__PURE__ */ new Map(),
@@ -37886,16 +37889,34 @@ var realMapTag = defineMappingTag("tag:yaml.org,2002:map", {
     return map;
   }
 });
+var MAX_SEQ_KEY_ITEMS = 20;
+var MAX_SEQ_KEY_LENGTH = 256;
 function normalizeKey(key) {
   if (Array.isArray(key)) {
-    const array = Array.prototype.slice.call(key);
-    for (let index = 0; index < array.length; index++) {
-      if (Array.isArray(array[index])) return null;
-      if (typeof array[index] === "object" && Object.prototype.toString.call(array[index]) === "[object Object]") array[index] = "[object Object]";
+    let result = "";
+    for (let index = 0; index < key.length; index++) {
+      if (index === MAX_SEQ_KEY_ITEMS || result.length === MAX_SEQ_KEY_LENGTH) return result + "...";
+      let item = key[index];
+      if (Array.isArray(item)) return null;
+      if (index > 0) result += ",";
+      const remaining = MAX_SEQ_KEY_LENGTH - result.length;
+      if (item === null || item === void 0) item = "";
+      else if (typeof item === "object") {
+        const cls = Object.prototype.toString.call(item);
+        if (cls === "[object Object]") item = "[object Object]";
+        else if (cls === "[object Uint8Array]") item = "[Binary]";
+      }
+      const part = String(item);
+      if (part.length > remaining) return result + part.slice(0, remaining) + "...";
+      result += part;
     }
-    return String(array);
+    return result;
   }
-  if (typeof key === "object" && Object.prototype.toString.call(key) === "[object Object]") return "[object Object]";
+  if (typeof key === "object" && key !== null) {
+    const cls = Object.prototype.toString.call(key);
+    if (cls === "[object Object]") return "[object Object]";
+    if (cls === "[object Uint8Array]") return null;
+  }
   return String(key);
 }
 var legacyMapTag = defineMappingTag("tag:yaml.org,2002:map", {
@@ -37908,7 +37929,7 @@ var legacyMapTag = defineMappingTag("tag:yaml.org,2002:map", {
   },
   addPair: (container, key, value) => {
     const normalizedKey = normalizeKey(key);
-    if (normalizedKey === null) return "nested arrays are not supported inside keys";
+    if (normalizedKey === null) return Array.isArray(key) ? "nested arrays are not supported inside keys" : "binary keys are not supported";
     if (normalizedKey === "__proto__") Object.defineProperty(container, normalizedKey, {
       value,
       enumerable: true,
@@ -39266,9 +39287,9 @@ function parseNode(state, parentIndent, nodeContext, allowToSeek, allowCompact, 
   }
   if (indentStatus === 1) while (true) {
     const ch = state.input.charCodeAt(state.position);
-    const propertyState = snapshotState(state);
-    if (atNewLine && indentStatus !== 1 && (ch === 33 || ch === 38)) break;
-    if (atNewLine && allowBlockStyles && (props.tagStart !== NO_RANGE$1 || props.anchorStart !== NO_RANGE$1) && (ch === 33 || ch === 38)) {
+    if (ch !== 33 && ch !== 38) break;
+    if (atNewLine && indentStatus !== 1) break;
+    if (atNewLine && allowBlockStyles && (props.tagStart !== NO_RANGE$1 || props.anchorStart !== NO_RANGE$1)) {
       const fallbackState = snapshotState(state);
       const flowIndent = parentIndent + 1;
       if (readBlockMapping(state, state.position - state.lineStart, flowIndent, props) && state.events[fallbackState.eventsLength]?.type === EVENT_ID.MAPPING) {
@@ -39278,6 +39299,7 @@ function parseNode(state, parentIndent, nodeContext, allowToSeek, allowCompact, 
       restoreState(state, fallbackState);
     }
     if (atNewLine && (ch === 33 && props.tagStart !== NO_RANGE$1 || ch === 38 && props.anchorStart !== NO_RANGE$1)) break;
+    const propertyState = snapshotState(state);
     if (!readTagProperty(state, props, nodeContext === CONTEXT_FLOW_IN) && !readAnchorProperty(state, props)) break;
     if (propertyStart === null) propertyStart = propertyState;
     if (skipSeparationSpace(state, true)) {
@@ -39377,8 +39399,10 @@ function readDocument(state) {
   } else if (hasDirectives) throwError(state, "directives end mark is expected");
   const documentEventIndex = state.events.length;
   if (!explicitStart && state.position === state.lineStart && state.input.charCodeAt(state.position) === 46 && testDocumentSeparator(state)) {
+    const markerLine = state.line;
     state.position += 3;
     skipSeparationSpace(state, true);
+    if (state.line === markerLine && state.position < state.length) throwError(state, "end of the stream or a document separator is expected");
     return;
   }
   addDocumentEvent(state, explicitStart, false);
@@ -39460,6 +39484,7 @@ var DEFAULT_SCALAR_STYLE_RULES = {
   doubleQuoteWhitespaceOnly,
   applyForceQuotesOption,
   tryLongOrMultilineAsBlock,
+  forbidRootBlockScalarWithIndentIndicator,
   quoteInvalidPlain,
   fallbackToDoubleQuoted
 };
@@ -39511,6 +39536,11 @@ function tryLongOrMultilineAsBlock(layout) {
   }
   if (shouldFold) layout.style = SCALAR_STYLE.FOLDED_BLOCK;
   else if (multiline) layout.style = SCALAR_STYLE.LITERAL_BLOCK;
+}
+function forbidRootBlockScalarWithIndentIndicator(layout) {
+  if (layout.parent !== null) return;
+  if (layout.style !== SCALAR_STYLE.LITERAL_BLOCK && layout.style !== SCALAR_STYLE.FOLDED_BLOCK) return;
+  if (/^\n* /.test(layout.node.value)) layout.style = SCALAR_STYLE.DOUBLE_QUOTED;
 }
 function quoteInvalidPlain(layout) {
   if (layout.style === SCALAR_STYLE.PLAIN && !hasBit(layout.allowedStylesMask, SCALAR_STYLE.PLAIN)) layout.style = _preferredQuotedStyle(layout);
