@@ -9562,7 +9562,7 @@ var require_readable = __commonJS({
         return this[kBody];
       }
       async dump(opts) {
-        let limit = Number.isFinite(opts?.limit) ? opts.limit : 128 * 1024;
+        let limit2 = Number.isFinite(opts?.limit) ? opts.limit : 128 * 1024;
         const signal = opts?.signal;
         if (signal != null && (typeof signal !== "object" || !("aborted" in signal))) {
           throw new InvalidArgumentError("signal must be an AbortSignal");
@@ -9572,7 +9572,7 @@ var require_readable = __commonJS({
           return null;
         }
         return await new Promise((resolve4, reject) => {
-          if (this[kContentLength] > limit) {
+          if (this[kContentLength] > limit2) {
             this.destroy(new AbortError());
           }
           const onAbort = () => {
@@ -9587,8 +9587,8 @@ var require_readable = __commonJS({
               resolve4(null);
             }
           }).on("error", noop3).on("data", function(chunk) {
-            limit -= chunk.length;
-            if (limit <= 0) {
+            limit2 -= chunk.length;
+            if (limit2 <= 0) {
               this.destroy();
             }
           }).resume();
@@ -28131,7 +28131,7 @@ var Matcher = class {
   }
 };
 
-// node_modules/minimatch/dist/esm/assert-valid-pattern.js
+// node_modules/glob/node_modules/minimatch/dist/esm/assert-valid-pattern.js
 var MAX_PATTERN_LENGTH = 1024 * 64;
 var assertValidPattern = (pattern) => {
   if (typeof pattern !== "string") {
@@ -28142,7 +28142,7 @@ var assertValidPattern = (pattern) => {
   }
 };
 
-// node_modules/minimatch/dist/esm/escape.js
+// node_modules/glob/node_modules/minimatch/dist/esm/escape.js
 var escape = (s, { windowsPathsNoEscape = false, magicalBraces = false } = {}) => {
   const e = magicalBraces ? windowsPathsNoEscape ? s.replace(/[?*()[\]{}]/g, "[$&]") : s.replace(/[?*()[\]\\{}]/g, "\\$&") : windowsPathsNoEscape ? s.replace(/[?*()[\]]/g, "[$&]") : s.replace(/[?*()[\]\\]/g, "\\$&");
   const c3 = e.charAt(0);
@@ -28155,20 +28155,21 @@ var escape = (s, { windowsPathsNoEscape = false, magicalBraces = false } = {}) =
   return e;
 };
 
-// node_modules/minimatch/dist/esm/unescape.js
+// node_modules/glob/node_modules/minimatch/dist/esm/unescape.js
 var unescape = (s, { windowsPathsNoEscape = false, magicalBraces = true } = {}) => {
   if (windowsPathsNoEscape && s.startsWith("@(!)")) {
     return "!" + unescape(s.slice(4), { windowsPathsNoEscape, magicalBraces });
   }
   if (magicalBraces) {
-    return windowsPathsNoEscape ? s.replace(/\[([^/\\])\]/g, "$1") : s.replace(/((?!\\).|^)\[([^/\\])\]/g, "$1$2").replace(/\\([^/])/g, "$1");
+    return windowsPathsNoEscape ? s.replace(/\[([^/\\])\]/g, "$1") : s.replace(/\\.|\[([^/\\])\]/g, (match2, value) => value ?? match2).replace(/\\([^/])/g, "$1");
   }
-  return windowsPathsNoEscape ? s.replace(/\[([^/\\{}])\]/g, "$1") : s.replace(/((?!\\).|^)\[([^/\\{}])\]/g, "$1$2").replace(/\\([^/{}])/g, "$1");
+  return windowsPathsNoEscape ? s.replace(/\[([^/\\{}])\]/g, "$1") : s.replace(/\\.|\[([^/\\{}])\]/g, (match2, value) => value ?? match2).replace(/\\([^/{}])/g, "$1");
 };
 
-// node_modules/minimatch/dist/esm/index.js
+// node_modules/glob/node_modules/minimatch/dist/esm/index.js
 var DEFAULT_BRACE_EXPAND_MAX = 1e5;
 var DEFAULT_GLOB_STAR_RECURSION_MAX = 200;
+var limit = (v) => Number.isFinite(v) ? v : void 0;
 var AWE_KEY = "allowWindowsEscape";
 var minimatch = (p2, pattern, options) => {
   assertValidPattern(pattern);
@@ -28211,6 +28212,7 @@ var booleanWeights = new Map(Object.keys({
   preserveMultipleSlashes: 0,
   windowsNoMagicRoot: 0
 }).map((k2, i) => [k2, 24 * 3 ** i]));
+var jsonKey = (o2) => JSON.stringify(copyOptions(o2), (_2, v) => typeof v === "string" ? "s" + v : typeof v === "number" && !Number.isFinite(v) ? "n" + v : v);
 var optionsKey = (o2) => {
   let n = 0;
   let wpe = false;
@@ -28237,7 +28239,7 @@ var optionsKey = (o2) => {
         else if (p2 === "linux")
           n += 9;
         else
-          return JSON.stringify(o2);
+          return jsonKey(o2);
         break;
       }
       case "optimizationLevel":
@@ -28245,19 +28247,20 @@ var optionsKey = (o2) => {
           break;
         n += v >= 2 ? 1 : v >= 1 ? 0 : 2;
         break;
+      // the same test as Minimatch: only a finite number is a limit
       case "braceExpandMax":
-        if (v !== void 0 && v !== DEFAULT_BRACE_EXPAND_MAX) {
-          return JSON.stringify(o2);
+        if ((limit(v) ?? DEFAULT_BRACE_EXPAND_MAX) !== DEFAULT_BRACE_EXPAND_MAX) {
+          return jsonKey(o2);
         }
         break;
       case "maxGlobstarRecursion":
-        if (v !== void 0 && v !== DEFAULT_GLOB_STAR_RECURSION_MAX) {
-          return JSON.stringify(o2);
+        if ((limit(v) ?? DEFAULT_GLOB_STAR_RECURSION_MAX) !== DEFAULT_GLOB_STAR_RECURSION_MAX) {
+          return jsonKey(o2);
         }
         break;
       case "normalize":
         if (v !== void 0)
-          return JSON.stringify(o2);
+          return jsonKey(o2);
         break;
       default:
         n += (booleanWeights.get(k2) ?? 0) * tri(v);
@@ -28346,7 +28349,7 @@ var braceExpand = (pattern, options = {}) => {
   if (options.windowsPathsNoEscape || options[AWE_KEY] === false) {
     p2 = p2.replace(/\[([{}])\]/g, "[\\$1]");
   }
-  return expand2(p2, { max: options.braceExpandMax });
+  return expand2(p2, { max: limit(options.braceExpandMax) });
 };
 minimatch.braceExpand = braceExpand;
 var RANGE_MIN = 100;
@@ -28559,7 +28562,7 @@ var Minimatch = class {
     assertValidPattern(pattern);
     options = options || {};
     this.options = options;
-    this.maxGlobstarRecursion = options.maxGlobstarRecursion ?? DEFAULT_GLOB_STAR_RECURSION_MAX;
+    this.maxGlobstarRecursion = limit(options.maxGlobstarRecursion) ?? DEFAULT_GLOB_STAR_RECURSION_MAX;
     this.pattern = pattern;
     this.platform = options.platform || defaultPlatform;
     this.isWindows = this.platform === "win32";
@@ -29095,7 +29098,7 @@ var Minimatch = class {
   // **/*/<rest> -> */**/<rest> <== not valid because ** doesn't follow
   // this WOULD be allowed if ** did follow symlinks, or * didn't
   firstPhasePreProcess(globParts) {
-    const { braceExpandMax = DEFAULT_BRACE_EXPAND_MAX } = this.options;
+    const braceExpandMax = limit(this.options.braceExpandMax) ?? DEFAULT_BRACE_EXPAND_MAX;
     let splitCells = 0;
     const maxSplitCells = 1e6;
     let didSomething = false;
@@ -29312,7 +29315,7 @@ var Minimatch = class {
       }
       return partial || sawSome;
     }
-    return !!this.#matchGlobStarBodySections(file, segments, file.length - fileTailMatch, fileIndex, 0, partial, 0, !!fileTailMatch, /* @__PURE__ */ new Set());
+    return !!this.#matchGlobStarBodySections(file, segments, file.length - fileTailMatch, fileIndex, 0, partial, 0, !!fileTailMatch, new Array(segments.length).fill(-1));
   }
   // Split the pattern into head, tail, and middle of ** delimited
   // parts. The tail has to be at the end, and the others just have to
@@ -29374,10 +29377,9 @@ var Minimatch = class {
     const [body, need] = bs2;
     const after = partial ? fileLength : fileLength - need;
     while (fileIndex <= after) {
-      const key = bodyIndex * (file.length + 1) + fileIndex;
-      if (tried.has(key))
+      if (fileIndex <= tried[bodyIndex])
         return false;
-      tried.add(key);
+      tried[bodyIndex] = fileIndex;
       const m3 = this.#matchOne(file, body, partial, fileIndex, 0, fileIndex + body.length);
       if (m3 && globStarDepth < this.maxGlobstarRecursion) {
         const sub = this.#matchGlobStarBodySections(file, bodySegments, fileLength, fileIndex + body.length, bodyIndex + 1, partial, globStarDepth + 1, sawTail, tried);
@@ -31754,8 +31756,11 @@ var Ignore = class {
       nonegate: true,
       windowsPathsNoEscape
     };
-    const slashRoot = cwd?.resolve(root ?? "/").fullpath() ?? "/";
-    this.slashRoot = escape(slashRoot.replace(/\\/g, "/").replace(/\/$/, ""), { magicalBraces: true, windowsPathsNoEscape });
+    const fullRoot = cwd?.resolve(root ?? "/").fullpath() ?? "/";
+    const slashRoot = platform2 === "win32" ? fullRoot.replace(/\\/g, "/") : fullRoot;
+    this.slashRoot = escape(slashRoot.replace(/\/$/, ""), {
+      magicalBraces: true
+    });
     for (const ign of ignored)
       this.add(ign);
   }
@@ -31773,7 +31778,10 @@ var Ignore = class {
       }
       const p2 = new Pattern(parsed, globParts, 0, this.platform);
       const glob2 = p2.root() === "/" ? `${this.slashRoot}/${p2.rest()?.globString() ?? ""}` : p2.globString();
-      const m3 = new Minimatch(glob2, this.mmopts);
+      const m3 = new Minimatch(glob2, {
+        ...this.mmopts,
+        windowsPathsNoEscape: false
+      });
       const children = globParts[globParts.length - 1] === "**";
       const absolute = p2.isAbsolute();
       if (absolute)
