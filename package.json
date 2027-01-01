@@ -35,9 +35,9 @@
     "@actions/github": "^9.0.0",
     "@actions/io": "^3.0.2",
     "dotenv": "^18.0.1",
-    "glob": "^15.0.0",
-    "js-yaml": "^5.2.3",
-    "simple-git": "^4.1.0"
+    "glob": "^15.0.9",
+    "js-yaml": "^5.6.1",
+    "simple-git": "^4.3.0"
   },
   "overrides": {
     "promptfoo@0.126.0": {
@@ -46,14 +46,14 @@
     "uuid": "^14.0.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
-    "@swc/core": "^1.15.11",
-    "@types/node": "^26.0.0",
-    "@vercel/ncc": "^0.45.0",
+    "@biomejs/biome": "2.6.11",
+    "@swc/core": "^1.16.32",
+    "@types/node": "^26.6.12",
+    "@vercel/ncc": "^0.45.1",
     "@vitest/coverage-v8": "^5.0.0",
     "esbuild": "^0.28.1",
-    "promptfoo": "0.126.0",
-    "typescript": "^7.0.0",
+    "promptfoo": "0.128.0",
+    "typescript": "^7.1.2",
     "vitest": "^5.0.0"
   },
   "engines": {
