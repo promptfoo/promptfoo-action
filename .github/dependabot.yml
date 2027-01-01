@@ -1,0 +1,32 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 10
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      actions:
+        patterns: ['@actions/*']
+      vitest:
+        patterns: ['vitest', '@vitest/*']
+      non-major:
+        patterns: ['*']
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 3
+      exclude: ['promptfoo/*']
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      github-actions:
+        patterns: ['*']
+        update-types: [minor, patch]
