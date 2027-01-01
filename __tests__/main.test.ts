@@ -1,3 +1,4 @@
+import { Socket } from 'node:net';
 import * as path from 'node:path';
 import * as core from '@actions/core';
 import * as exec from '@actions/exec';
@@ -304,6 +305,53 @@ describe('GitHub Action Main', () => {
         issue_number: 123,
         body: expect.stringContaining('LLM prompt was modified'),
       });
+    });
+
+    test('reads a large page of PR files when the HTTP connection closes', async () => {
+      // A mocked fetch would bypass the HTTP/1 parser and its backpressure.
+      const body = JSON.stringify([
+        { filename: 'prompts/prompt1.txt', patch: 'x'.repeat(64 * 1024) },
+      ]);
+      const socket = new Socket();
+      const write = vi.spyOn(socket, 'write').mockImplementation(() => {
+        setImmediate(() => {
+          socket.push(
+            'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n' +
+              `Content-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+          );
+          socket.push(null);
+        });
+        return true;
+      });
+      // Use the lockfile's HTTP client even if Node initialized its own first.
+      const { Agent, fetch } = await import('undici');
+      const dispatcher = new Agent({
+        connect: (_, callback) => callback(null, socket),
+      });
+      const { getOctokit }: typeof github = await import(
+        import.meta.resolve('@actions/github')
+      );
+      mockGithub.getOctokit.mockReturnValue(
+        getOctokit('test-token', {
+          baseUrl: 'https://api.github.invalid',
+          request: {
+            fetch: (url: string, options: import('undici').RequestInit) =>
+              fetch(url, { ...options, dispatcher }),
+          },
+        }),
+      );
+      mockCore.getBooleanInput.mockImplementation(
+        (name) => name === 'disable-comment',
+      );
+      try {
+        await run();
+      } finally {
+        await dispatcher.close();
+      }
+
+      expect(write).toHaveBeenCalled();
+      expect(mockCore.setFailed).not.toHaveBeenCalled();
+      expect(mockExec.exec.mock.calls[0]?.[1]).toContain('prompts/prompt1.txt');
     });
 
     test('passes a changed prompt from the second page of PR files to the evaluator', async () => {
