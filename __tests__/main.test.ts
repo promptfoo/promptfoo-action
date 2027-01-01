@@ -1,4 +1,3 @@
-import { Socket } from 'node:net';
 import * as path from 'node:path';
 import * as core from '@actions/core';
 import * as exec from '@actions/exec';
@@ -15,6 +14,8 @@ import {
   test,
   vi,
 } from 'vitest';
+
+import { closingResponse } from './fixtures/closing-response';
 
 // Get actual fs module for tests that need to read real files
 const actualFs = await vi.importActual<typeof import('fs')>('fs');
@@ -307,55 +308,44 @@ describe('GitHub Action Main', () => {
       });
     });
 
-    test('reads a large page of PR files when the HTTP connection closes', async () => {
-      // A mocked fetch would bypass the HTTP/1 parser and its backpressure.
-      const body = JSON.stringify([
-        { filename: 'prompts/prompt1.txt', patch: 'x'.repeat(64 * 1024) },
-      ]);
-      const socket = new Socket();
-      const write = vi.spyOn(socket, 'write').mockImplementation(() => {
-        setImmediate(() => {
-          socket.push(
-            'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n' +
-              `Content-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
-          );
-          socket.push(null);
-        });
-        return true;
-      });
-      // Use the lockfile's HTTP client even if Node initialized its own first.
-      const { Agent, fetch } = await import('undici');
-      const dispatcher = new Agent({
-        connect: (_, callback) => callback(null, socket),
-      });
+    const baseUrl = 'https://api.github.invalid';
+
+    // Use real Octokit pagination and response handling in the transport tests.
+    async function useGitHubClient(
+      fetch:
+        | ReturnType<typeof closingResponse>['fetch']
+        | typeof globalThis.fetch,
+    ) {
       const { getOctokit }: typeof github = await import(
         import.meta.resolve('@actions/github')
       );
       mockGithub.getOctokit.mockReturnValue(
-        getOctokit('test-token', {
-          baseUrl: 'https://api.github.invalid',
-          request: {
-            fetch: (url: string, options: import('undici').RequestInit) =>
-              fetch(url, { ...options, dispatcher }),
-          },
-        }),
+        getOctokit('test-token', { baseUrl, request: { fetch } }),
       );
       mockCore.getBooleanInput.mockImplementation(
         (name) => name === 'disable-comment',
       );
+    }
+
+    test('reads a large page of PR files when the HTTP connection closes', async () => {
+      const filename = 'prompts/large.txt';
+      const response = closingResponse([
+        { filename, patch: 'x'.repeat(64 * 1024) },
+      ]);
+      mockGlob.sync.mockReturnValue([filename, 'prompts/unchanged.txt']);
       try {
+        await useGitHubClient(response.fetch);
         await run();
       } finally {
-        await dispatcher.close();
+        await response.close();
       }
-
-      expect(write).toHaveBeenCalled();
+      const args = mockExec.exec.mock.calls[0]?.[1];
+      expect(args).toContain(filename);
+      expect(args).not.toContain('prompts/unchanged.txt');
       expect(mockCore.setFailed).not.toHaveBeenCalled();
-      expect(mockExec.exec.mock.calls[0]?.[1]).toContain('prompts/prompt1.txt');
     });
 
     test('passes a changed prompt from the second page of PR files to the evaluator', async () => {
-      const baseUrl = 'https://api.github.invalid';
       const filesPath =
         '/repos/test-owner/test-repo/pulls/123/files?per_page=100';
       const secondPage = `${filesPath}&page=2`;
@@ -369,16 +359,7 @@ describe('GitHub Action Main', () => {
         .mockResolvedValueOnce(
           Response.json([{ filename: 'prompts/changed.txt' }]),
         );
-      // Use the installed Octokit client so it follows the Link header.
-      const { getOctokit }: typeof github = await import(
-        import.meta.resolve('@actions/github')
-      );
-      mockGithub.getOctokit.mockReturnValue(
-        getOctokit('test-token', { baseUrl, request: { fetch } }),
-      );
-      mockCore.getBooleanInput.mockImplementation(
-        (name) => name === 'disable-comment',
-      );
+      await useGitHubClient(fetch);
       mockGlob.sync.mockReturnValue([
         'prompts/changed.txt',
         'prompts/unchanged.txt',
