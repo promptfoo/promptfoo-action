@@ -15,6 +15,8 @@ import {
   vi,
 } from 'vitest';
 
+import { closingResponse } from './fixtures/closing-response';
+
 // Get actual fs module for tests that need to read real files
 const actualFs = await vi.importActual<typeof import('fs')>('fs');
 
@@ -306,8 +308,44 @@ describe('GitHub Action Main', () => {
       });
     });
 
+    const baseUrl = 'https://api.github.invalid';
+
+    // Use real Octokit pagination and response handling in the transport tests.
+    async function useGitHubClient(
+      fetch:
+        | ReturnType<typeof closingResponse>['fetch']
+        | typeof globalThis.fetch,
+    ) {
+      const { getOctokit }: typeof github = await import(
+        import.meta.resolve('@actions/github')
+      );
+      mockGithub.getOctokit.mockReturnValue(
+        getOctokit('test-token', { baseUrl, request: { fetch } }),
+      );
+      mockCore.getBooleanInput.mockImplementation(
+        (name) => name === 'disable-comment',
+      );
+    }
+
+    test('reads a large page of PR files when the HTTP connection closes', async () => {
+      const filename = 'prompts/large.txt';
+      const response = closingResponse([
+        { filename, patch: 'x'.repeat(64 * 1024) },
+      ]);
+      mockGlob.sync.mockReturnValue([filename, 'prompts/unchanged.txt']);
+      try {
+        await useGitHubClient(response.fetch);
+        await run();
+      } finally {
+        await response.close();
+      }
+      const args = mockExec.exec.mock.calls[0]?.[1];
+      expect(args).toContain(filename);
+      expect(args).not.toContain('prompts/unchanged.txt');
+      expect(mockCore.setFailed).not.toHaveBeenCalled();
+    });
+
     test('passes a changed prompt from the second page of PR files to the evaluator', async () => {
-      const baseUrl = 'https://api.github.invalid';
       const filesPath =
         '/repos/test-owner/test-repo/pulls/123/files?per_page=100';
       const secondPage = `${filesPath}&page=2`;
@@ -321,16 +359,7 @@ describe('GitHub Action Main', () => {
         .mockResolvedValueOnce(
           Response.json([{ filename: 'prompts/changed.txt' }]),
         );
-      // Use the installed Octokit client so it follows the Link header.
-      const { getOctokit }: typeof github = await import(
-        import.meta.resolve('@actions/github')
-      );
-      mockGithub.getOctokit.mockReturnValue(
-        getOctokit('test-token', { baseUrl, request: { fetch } }),
-      );
-      mockCore.getBooleanInput.mockImplementation(
-        (name) => name === 'disable-comment',
-      );
+      await useGitHubClient(fetch);
       mockGlob.sync.mockReturnValue([
         'prompts/changed.txt',
         'prompts/unchanged.txt',
