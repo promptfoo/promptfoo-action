@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.3.6](https://github.com/promptfoo/promptfoo-action/compare/promptfoo-action-v1.3.5...promptfoo-action-v1.3.6) (2027-01-02)
+
+
+### Bug Fixes
+
+* **deps:** bump mongodb from 7.8.0 to 7.9.1 in the npm_and_yarn group across 1 directory ([#1075](https://github.com/promptfoo/promptfoo-action/issues/1075)) ([91c2b5b](https://github.com/promptfoo/promptfoo-action/commit/91c2b5b62239e7dc9236a650e388a3b5a2f7a756))
+* **deps:** bundle minimatch 11.0.10 in the action ([#1060](https://github.com/promptfoo/promptfoo-action/issues/1060)) ([715ce74](https://github.com/promptfoo/promptfoo-action/commit/715ce7468f5de42c8cff3b2bb1a47c81c443db6f))
+* **deps:** update both Undici lines and align OpenTelemetry ([#1067](https://github.com/promptfoo/promptfoo-action/issues/1067)) ([a69a431](https://github.com/promptfoo/promptfoo-action/commit/a69a431a1fe154e0a19fe7ef892e7c4d3aa32686))
+* **deps:** update dependency glob to v15 ([#1066](https://github.com/promptfoo/promptfoo-action/issues/1066)) ([54b731c](https://github.com/promptfoo/promptfoo-action/commit/54b731c76fe16418c1e918e133e39d322a2b4389))
+
 ## [1.3.5](https://github.com/promptfoo/promptfoo-action/compare/promptfoo-action-v1.3.4...promptfoo-action-v1.3.5) (2026-11-18)
 
 ### Fixes
