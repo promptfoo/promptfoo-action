@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, synchronize, reopened]
 
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   release-please:
-    if: github.event_name != 'pull_request_target' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     concurrency:
       group: release-please-main
       cancel-in-progress: false
@@ -54,7 +54,7 @@ jobs:
     if: >-
       ${{ !cancelled() &&
           (needs.release-please.outputs.pr ||
-           (github.event_name == 'pull_request_target' &&
+           (github.event_name == 'pull_request' &&
             github.event.pull_request.user.login == 'github-actions[bot]' &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.event.pull_request.head.ref == 'release-please--branches--main--components--promptfoo-action')) }}
